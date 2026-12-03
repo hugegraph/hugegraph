@@ -27,11 +27,17 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.backend.store.BackendEntry.BackendColumnIterator;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.exception.BackendException;
+import org.apache.hugegraph.exception.ConnectionException;
 import org.apache.hugegraph.pd.client.PDClient;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.Metapb;
@@ -126,6 +132,201 @@ public class HstoreSessionsImplTest {
             Mockito.verify(pdClient, Mockito.times(2)).setGraph(graph(graphName));
         } finally {
             setStoreClients(saved[0], saved[1], saved[2]);
+        }
+    }
+
+    @Test
+    public void testFirstOpenReportsPdFailureAndRetriesTheSameGraph() throws Exception {
+        String namespace = "hstore-open-test-" + System.nanoTime();
+        String graphName = namespace + "/m";
+        PDClient pdClient = Mockito.mock(PDClient.class);
+        PDException registrationFailure = new PDException(-1, "PD rejected the first graph registration");
+        Mockito.when(pdClient.setGraph(graph(graphName)))
+               .thenThrow(registrationFailure)
+               .thenAnswer(invocation -> invocation.getArgument(0));
+        HgStoreClient storeClient = Mockito.mock(HgStoreClient.class);
+        Mockito.when(storeClient.openSession(graphName))
+               .thenAnswer(invocation -> Mockito.mock(HgStoreSession.class));
+
+        Object[] saved = setStoreClients(pdClient, storeClient, Boolean.TRUE);
+        try {
+            HugeConfig config = new HugeConfig(Map.of());
+            HstoreStore store = new HstoreStore.HstoreSchemaStore(null, namespace, "m");
+
+            ConnectionException failure = Assert.assertThrows(ConnectionException.class,
+                                                               () -> store.open(config));
+            Assert.assertTrue(failure.getMessage().contains(graphName));
+            Assert.assertSame(registrationFailure, failure.getCause());
+            Assert.assertFalse(store.opened());
+            Mockito.verify(storeClient).openSession(graphName);
+
+            store.open(config);
+            Assert.assertTrue(store.opened());
+            store.open(config);
+            Mockito.verify(pdClient, Mockito.times(2)).setGraph(graph(graphName));
+
+            store.close();
+            Assert.assertTrue(store.opened());
+            store.close();
+            Assert.assertFalse(store.opened());
+        } finally {
+            setStoreClients(saved[0], saved[1], saved[2]);
+        }
+    }
+
+    @Test
+    public void testOpenRetriesIfFirstSessionCreationFailsAfterPdRegistration() throws Exception {
+        String namespace = "hstore-borrow-test-" + System.nanoTime();
+        String graphName = namespace + "/m";
+        PDClient pdClient = Mockito.mock(PDClient.class);
+        HgStoreClient storeClient = Mockito.mock(HgStoreClient.class);
+        HgStoreSession graphSession = Mockito.mock(HgStoreSession.class);
+        IllegalStateException acquisitionFailure = new IllegalStateException("Could not acquire Store session");
+        Mockito.when(storeClient.openSession(graphName))
+               .thenReturn(graphSession)
+               .thenThrow(acquisitionFailure)
+               .thenReturn(graphSession);
+
+        Object[] saved = setStoreClients(pdClient, storeClient, Boolean.TRUE);
+        try {
+            HugeConfig config = new HugeConfig(Map.of());
+            HstoreStore store = new HstoreStore.HstoreSchemaStore(null, namespace, "m");
+
+            ConnectionException failure = Assert.assertThrows(ConnectionException.class,
+                                                               () -> store.open(config));
+            Assert.assertSame(acquisitionFailure, failure.getCause());
+            Assert.assertFalse(store.opened());
+
+            store.open(config);
+            Assert.assertTrue(store.opened());
+            Mockito.verify(storeClient, Mockito.times(4)).openSession(graphName);
+            Mockito.verify(pdClient).setGraph(graph(graphName));
+            store.close();
+        } finally {
+            setStoreClients(saved[0], saved[1], saved[2]);
+        }
+    }
+
+    @Test
+    public void testOpenKeepsCleanupFailureSuppressed() throws Exception {
+        PDException registrationFailure = new PDException(-1, "PD rejected the graph registration");
+        IllegalStateException cleanupFailure = new IllegalStateException("Could not close session pool");
+        HstoreSessions pool = Mockito.mock(HstoreSessions.class);
+        Mockito.when(pool.closed()).thenReturn(true);
+        Mockito.doThrow(registrationFailure).when(pool).open();
+        Mockito.when(pool.close()).thenThrow(cleanupFailure);
+
+        HstoreStore store = new HstoreStore.HstoreSchemaStore(null, "hstore-cleanup-test", "m");
+        Field sessions = HstoreStore.class.getDeclaredField("sessions");
+        sessions.setAccessible(true);
+        sessions.set(store, pool);
+
+        ConnectionException failure = Assert.assertThrows(ConnectionException.class,
+                                                           () -> store.open(new HugeConfig(Map.of())));
+        Assert.assertSame(registrationFailure, failure.getCause());
+        Assert.assertArrayEquals(new Throwable[]{cleanupFailure}, registrationFailure.getSuppressed());
+        Assert.assertFalse(store.opened());
+        Mockito.verify(pool).close();
+        Mockito.verify(pool, Mockito.never()).session();
+    }
+
+    @Test
+    public void testReopenAfterLastSessionCloses() throws Exception {
+        String namespace = "hstore-reopen-test-" + System.nanoTime();
+        String graphName = namespace + "/m";
+        PDClient pdClient = Mockito.mock(PDClient.class);
+        HgStoreClient storeClient = Mockito.mock(HgStoreClient.class);
+        Mockito.when(storeClient.openSession(graphName))
+               .thenReturn(Mockito.mock(HgStoreSession.class));
+
+        Object[] saved = setStoreClients(pdClient, storeClient, Boolean.TRUE);
+        try {
+            HugeConfig config = new HugeConfig(Map.of());
+            HstoreStore store = new HstoreStore.HstoreSchemaStore(null, namespace, "m");
+
+            store.open(config);
+            store.close();
+            Assert.assertFalse(store.opened());
+
+            store.open(config);
+            Assert.assertTrue(store.opened());
+            Mockito.verify(pdClient).setGraph(graph(graphName));
+            Mockito.verify(storeClient, Mockito.times(3)).openSession(graphName);
+            store.close();
+            Assert.assertFalse(store.opened());
+        } finally {
+            setStoreClients(saved[0], saved[1], saved[2]);
+        }
+    }
+
+    @Test(timeout = 15000)
+    public void testConcurrentOpenSharesThePoolAndBalancesBorrows() throws Exception {
+        String namespace = "hstore-concurrent-open-test-" + System.nanoTime();
+        String graphName = namespace + "/m";
+        CountDownLatch registering = new CountDownLatch(1);
+        CountDownLatch releaseRegistration = new CountDownLatch(1);
+        CountDownLatch secondStarted = new CountDownLatch(1);
+        CountDownLatch bothOpened = new CountDownLatch(2);
+        CountDownLatch firstClosed = new CountDownLatch(1);
+
+        PDClient pdClient = Mockito.mock(PDClient.class);
+        Mockito.when(pdClient.setGraph(graph(graphName))).thenAnswer(invocation -> {
+            registering.countDown();
+            Assert.assertTrue(releaseRegistration.await(5, TimeUnit.SECONDS));
+            return invocation.getArgument(0);
+        });
+        HgStoreClient storeClient = Mockito.mock(HgStoreClient.class);
+        Mockito.when(storeClient.openSession(graphName))
+               .thenReturn(Mockito.mock(HgStoreSession.class));
+
+        Object[] saved = setStoreClients(pdClient, storeClient, Boolean.TRUE);
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        try {
+            HugeConfig config = new HugeConfig(Map.of());
+            HstoreStore store = new HstoreStore.HstoreSchemaStore(null, namespace, "m");
+            Future<?> first = callers.submit(() -> {
+                store.open(config);
+                try {
+                    bothOpened.countDown();
+                    Assert.assertTrue(bothOpened.await(5, TimeUnit.SECONDS));
+                } finally {
+                    store.close();
+                }
+                firstClosed.countDown();
+                return null;
+            });
+            Assert.assertTrue(registering.await(5, TimeUnit.SECONDS));
+
+            Future<?> second = callers.submit(() -> {
+                secondStarted.countDown();
+                store.open(config);
+                try {
+                    bothOpened.countDown();
+                    Assert.assertTrue(firstClosed.await(5, TimeUnit.SECONDS));
+                    Assert.assertTrue(store.opened());
+                } finally {
+                    store.close();
+                }
+                return null;
+            });
+            Assert.assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+            Assert.assertFalse(store.opened());
+            releaseRegistration.countDown();
+
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+            Assert.assertFalse(store.opened());
+            Mockito.verify(pdClient).setGraph(graph(graphName));
+            // One pool session and one borrowed session for each caller.
+            Mockito.verify(storeClient, Mockito.times(3)).openSession(graphName);
+        } finally {
+            releaseRegistration.countDown();
+            callers.shutdownNow();
+            try {
+                Assert.assertTrue(callers.awaitTermination(5, TimeUnit.SECONDS));
+            } finally {
+                setStoreClients(saved[0], saved[1], saved[2]);
+            }
         }
     }
 
