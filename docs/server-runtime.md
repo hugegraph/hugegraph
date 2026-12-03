@@ -58,8 +58,9 @@ construction; a successful RPC and its readback are separate runtime checks.
 
 Server finishes PD registration and opens the first usable session before making a
 new HStore session pool available. If either step fails, the open call reports the
-original cause and attempts to close the partial pool. Resolve the reported cause
-before retrying the open.
+original cause and attempts to close the partial pool. If graph initialization or
+clearing fails after borrowing stores, Server attempts to release each borrow and
+reports the original error. Resolve the reported cause before retrying.
 
 ### Launcher GC options
 

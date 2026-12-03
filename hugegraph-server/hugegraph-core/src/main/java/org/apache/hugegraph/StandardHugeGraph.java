@@ -538,23 +538,13 @@ public class StandardHugeGraph implements HugeGraph {
 
     @Override
     public void initBackend() {
-        this.loadSchemaStore().open(this.configuration);
-        this.loadSystemStore().open(this.configuration);
-        this.loadGraphStore().open(this.configuration);
-
-        LockUtil.lock(this.spaceGraphName(), LockUtil.GRAPH_LOCK);
-        try {
+        this.withOpenStores(() -> {
             this.storeProvider.init();
             /*
              * NOTE: Create system schema in memory, which has no side effects.
              */
             this.initSystemInfo();
-        } finally {
-            LockUtil.unlock(this.spaceGraphName(), LockUtil.GRAPH_LOCK);
-            this.loadGraphStore().close();
-            this.loadSystemStore().close();
-            this.loadSchemaStore().close();
-        }
+        });
 
         LOG.info("Graph '{}' has been initialized", this.spaceGraphName());
     }
@@ -564,12 +554,7 @@ public class StandardHugeGraph implements HugeGraph {
         this.checkGraphNotClosed();
         this.waitUntilAllTasksCompleted();
 
-        this.loadSchemaStore().open(this.configuration);
-        this.loadSystemStore().open(this.configuration);
-        this.loadGraphStore().open(this.configuration);
-
-        LockUtil.lock(this.spaceGraphName(), LockUtil.GRAPH_LOCK);
-        try {
+        this.withOpenStores(() -> {
             if (this.isHstore()) {
                 E.checkState(this.schemaTransaction() instanceof
                              CachedSchemaTransactionV2,
@@ -578,14 +563,58 @@ public class StandardHugeGraph implements HugeGraph {
                 ((CachedSchemaTransactionV2) this.schemaTransaction()).clear();
             }
             this.storeProvider.clear();
-        } finally {
-            LockUtil.unlock(this.spaceGraphName(), LockUtil.GRAPH_LOCK);
-            this.loadGraphStore().close();
-            this.loadSystemStore().close();
-            this.loadSchemaStore().close();
-        }
+        });
 
         LOG.info("Graph '{}' has been cleared", this.spaceGraphName());
+    }
+
+    private void withOpenStores(Runnable operation) {
+        List<BackendStore> opened = new ArrayList<>(3);
+        Throwable primary = null;
+        try {
+            this.openStore(this.loadSchemaStore(), opened);
+            // The HStore system and graph stores share an instance and each open borrows it.
+            this.openStore(this.loadSystemStore(), opened);
+            this.openStore(this.loadGraphStore(), opened);
+
+            LockUtil.lock(this.spaceGraphName(), LockUtil.GRAPH_LOCK);
+            try {
+                operation.run();
+            } finally {
+                LockUtil.unlock(this.spaceGraphName(), LockUtil.GRAPH_LOCK);
+            }
+        } catch (RuntimeException | Error failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            closeStores(opened, primary);
+        }
+    }
+
+    private void openStore(BackendStore store, List<BackendStore> opened) {
+        store.open(this.configuration);
+        opened.add(store);
+    }
+
+    private static void closeStores(List<BackendStore> opened, Throwable primary) {
+        Throwable failure = primary;
+        for (int i = opened.size() - 1; i >= 0; i--) {
+            try {
+                opened.get(i).close();
+            } catch (RuntimeException | Error closeFailure) {
+                if (failure == null) {
+                    failure = closeFailure;
+                } else if (failure != closeFailure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            }
+        }
+        if (primary == null && failure != null) {
+            if (failure instanceof Error error) {
+                throw error;
+            }
+            throw (RuntimeException) failure;
+        }
     }
 
     @Override

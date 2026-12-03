@@ -191,11 +191,15 @@ public class HstoreSessionsImplTest {
         try {
             HugeConfig config = new HugeConfig(Map.of());
             HstoreStore store = new HstoreStore.HstoreSchemaStore(null, namespace, "m");
+            HstoreSessionsImpl failedPool = new HstoreSessionsImpl(config, namespace, "m");
+            storeSessionsField().set(store, failedPool);
 
             ConnectionException failure = Assert.assertThrows(ConnectionException.class,
                                                                () -> store.open(config));
             Assert.assertSame(acquisitionFailure, failure.getCause());
             Assert.assertFalse(store.opened());
+            Assert.assertTrue(failedPool.closed());
+            Assert.assertFalse(failedPool.opened());
 
             store.open(config);
             Assert.assertTrue(store.opened());
@@ -214,19 +218,17 @@ public class HstoreSessionsImplTest {
         HstoreSessions pool = Mockito.mock(HstoreSessions.class);
         Mockito.when(pool.closed()).thenReturn(true);
         Mockito.doThrow(registrationFailure).when(pool).open();
-        Mockito.when(pool.close()).thenThrow(cleanupFailure);
+        Mockito.doThrow(cleanupFailure).when(pool).closeAfterFailedOpen();
 
         HstoreStore store = new HstoreStore.HstoreSchemaStore(null, "hstore-cleanup-test", "m");
-        Field sessions = HstoreStore.class.getDeclaredField("sessions");
-        sessions.setAccessible(true);
-        sessions.set(store, pool);
+        storeSessionsField().set(store, pool);
 
         ConnectionException failure = Assert.assertThrows(ConnectionException.class,
                                                            () -> store.open(new HugeConfig(Map.of())));
         Assert.assertSame(registrationFailure, failure.getCause());
         Assert.assertArrayEquals(new Throwable[]{cleanupFailure}, registrationFailure.getSuppressed());
         Assert.assertFalse(store.opened());
-        Mockito.verify(pool).close();
+        Mockito.verify(pool).closeAfterFailedOpen();
         Mockito.verify(pool, Mockito.never()).session();
     }
 
@@ -245,15 +247,20 @@ public class HstoreSessionsImplTest {
             HstoreStore store = new HstoreStore.HstoreSchemaStore(null, namespace, "m");
 
             store.open(config);
+            Field sessions = storeSessionsField();
+            HstoreSessionsImpl pool = (HstoreSessionsImpl) sessions.get(store);
             store.close();
             Assert.assertFalse(store.opened());
+            Assert.assertFalse(pool.opened());
 
             store.open(config);
             Assert.assertTrue(store.opened());
+            Assert.assertSame(pool, sessions.get(store));
             Mockito.verify(pdClient).setGraph(graph(graphName));
             Mockito.verify(storeClient, Mockito.times(3)).openSession(graphName);
             store.close();
             Assert.assertFalse(store.opened());
+            Assert.assertFalse(pool.opened());
         } finally {
             setStoreClients(saved[0], saved[1], saved[2]);
         }
@@ -333,6 +340,12 @@ public class HstoreSessionsImplTest {
     private static Metapb.Graph graph(String graphName) {
         return Mockito.argThat(graph -> graph != null &&
                                         graph.getGraphName().equals(graphName));
+    }
+
+    private static Field storeSessionsField() throws NoSuchFieldException {
+        Field sessions = HstoreStore.class.getDeclaredField("sessions");
+        sessions.setAccessible(true);
+        return sessions;
     }
 
     /**

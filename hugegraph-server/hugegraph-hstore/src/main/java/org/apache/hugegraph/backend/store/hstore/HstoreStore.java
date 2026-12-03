@@ -233,7 +233,7 @@ public abstract class HstoreStore extends AbstractBackendStore<Session> {
         } catch (Throwable failure) {
             if (pool != null) {
                 try {
-                    pool.close();
+                    pool.closeAfterFailedOpen();
                 } catch (Throwable closeFailure) {
                     if (closeFailure != failure) {
                         failure.addSuppressed(closeFailure);

@@ -17,13 +17,18 @@
 
 package org.apache.hugegraph.unit.core;
 
-import org.apache.hugegraph.exception.HugeException;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import org.apache.hugegraph.StandardHugeGraph;
 import org.apache.hugegraph.backend.cache.CachedSchemaTransactionV2;
 import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.backend.store.BackendStoreProvider;
+import org.apache.hugegraph.backend.store.hstore.HstoreSessions;
+import org.apache.hugegraph.backend.store.hstore.HstoreStore;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.exception.ConnectionException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
@@ -42,6 +47,9 @@ public class StandardHugeGraphClearBackendTest extends BaseUnitTest {
 
     private StandardHugeGraph graph;
     private BackendStoreProvider provider;
+    private BackendStore schemaStore;
+    private BackendStore systemStore;
+    private BackendStore graphStore;
     private CachedSchemaTransactionV2 schemaTransaction;
 
     @Before
@@ -51,9 +59,9 @@ public class StandardHugeGraphClearBackendTest extends BaseUnitTest {
                                   Mockito.CALLS_REAL_METHODS);
         this.provider = Mockito.mock(BackendStoreProvider.class);
         this.schemaTransaction = Mockito.mock(CachedSchemaTransactionV2.class);
-        BackendStore schemaStore = Mockito.mock(BackendStore.class);
-        BackendStore systemStore = Mockito.mock(BackendStore.class);
-        BackendStore graphStore = Mockito.mock(BackendStore.class);
+        this.schemaStore = Mockito.mock(BackendStore.class);
+        this.systemStore = Mockito.mock(BackendStore.class);
+        this.graphStore = Mockito.mock(BackendStore.class);
         TaskScheduler scheduler = Mockito.mock(TaskScheduler.class);
 
         Whitebox.setInternalState(this.graph, "configuration", config);
@@ -66,11 +74,11 @@ public class StandardHugeGraphClearBackendTest extends BaseUnitTest {
                .when(this.graph).schemaTransaction();
         Mockito.when(this.provider.isHstore()).thenReturn(true);
         Mockito.when(this.provider.loadSchemaStore(config))
-               .thenReturn(schemaStore);
+               .thenReturn(this.schemaStore);
         Mockito.when(this.provider.loadSystemStore(config))
-               .thenReturn(systemStore);
+               .thenReturn(this.systemStore);
         Mockito.when(this.provider.loadGraphStore(config))
-               .thenReturn(graphStore);
+               .thenReturn(this.graphStore);
         LockUtil.init(SPACE_GRAPH);
     }
 
@@ -86,6 +94,74 @@ public class StandardHugeGraphClearBackendTest extends BaseUnitTest {
         InOrder order = Mockito.inOrder(this.schemaTransaction, this.provider);
         order.verify(this.schemaTransaction).clear();
         order.verify(this.provider).clear();
+        Mockito.verify(this.graphStore, Mockito.times(2)).close();
+        Mockito.verify(this.schemaStore).close();
+    }
+
+    @Test
+    public void testHstoreInitReleasesSuccessfulOpensAfterOpenFailure() {
+        HugeException failure = new HugeException("graph open failed");
+        AtomicInteger graphBorrows = new AtomicInteger(1);
+        Mockito.doAnswer(invocation -> {
+            graphBorrows.incrementAndGet();
+            return null;
+        }).doThrow(failure).when(this.graphStore).open(Mockito.any(HugeConfig.class));
+        Mockito.doAnswer(invocation -> {
+            graphBorrows.decrementAndGet();
+            return null;
+        }).when(this.graphStore).close();
+
+        Assert.assertSame(failure, Assert.assertThrows(HugeException.class, this.graph::initBackend));
+        Assert.assertEquals("Only the preexisting graph borrow remains", 1, graphBorrows.get());
+
+        InOrder order = Mockito.inOrder(this.schemaStore, this.graphStore);
+        order.verify(this.schemaStore).open(Mockito.any(HugeConfig.class));
+        order.verify(this.graphStore, Mockito.times(2)).open(Mockito.any(HugeConfig.class));
+        order.verify(this.graphStore).close();
+        order.verify(this.schemaStore).close();
+        Mockito.verifyNoInteractions(this.systemStore);
+        Mockito.verify(this.provider, Mockito.never()).init();
+    }
+
+    @Test
+    public void testHstoreClearReleasesSchemaAfterColdGraphOpenFailure() throws Exception {
+        IllegalStateException registrationFailure = new IllegalStateException("PD registration failed");
+        HstoreSessions pool = Mockito.mock(HstoreSessions.class);
+        Mockito.when(pool.closed()).thenReturn(true);
+        Mockito.doThrow(registrationFailure).when(pool).open();
+
+        HstoreStore store = new HstoreStore.HstoreGraphStore(this.provider, "space", "graph");
+        Whitebox.setInternalState(store, "sessions", pool);
+        Mockito.when(this.provider.loadGraphStore(Mockito.any(HugeConfig.class))).thenReturn(store);
+
+        Throwable failure = Assert.assertThrows(ConnectionException.class, this.graph::clearBackend);
+
+        Assert.assertSame(registrationFailure, failure.getCause());
+        Assert.assertEquals(0, failure.getSuppressed().length);
+        Assert.assertFalse(store.opened());
+        Mockito.verify(this.schemaStore).close();
+        Mockito.verify(this.provider, Mockito.never()).clear();
+    }
+
+    @Test
+    public void testDistinctStoresKeepOpenFailureAndContinueCleanup() {
+        Mockito.when(this.provider.isHstore()).thenReturn(false);
+        HugeException failure = new HugeException("graph open failed");
+        AssertionError closeFailure = new AssertionError("system close failed");
+        Mockito.doThrow(failure).when(this.graphStore).open(Mockito.any(HugeConfig.class));
+        Mockito.doThrow(closeFailure).when(this.systemStore).close();
+
+        Throwable actual = Assert.assertThrows(HugeException.class, this.graph::clearBackend);
+
+        Assert.assertSame(failure, actual);
+        Assert.assertArrayEquals(new Throwable[]{closeFailure}, actual.getSuppressed());
+        InOrder order = Mockito.inOrder(this.schemaStore, this.systemStore, this.graphStore);
+        order.verify(this.schemaStore).open(Mockito.any(HugeConfig.class));
+        order.verify(this.systemStore).open(Mockito.any(HugeConfig.class));
+        order.verify(this.graphStore).open(Mockito.any(HugeConfig.class));
+        order.verify(this.systemStore).close();
+        order.verify(this.schemaStore).close();
+        Mockito.verify(this.graphStore, Mockito.never()).close();
     }
 
     @Test
