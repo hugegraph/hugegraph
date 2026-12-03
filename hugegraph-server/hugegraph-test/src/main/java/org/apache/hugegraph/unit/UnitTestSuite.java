@@ -246,6 +246,7 @@ import org.junit.runners.Suite;
         QueryResultsTest.class,
         QueryListTest.class,
         RangeTest.class,
+        BoundedTraversalsTest.class,
         SecurityManagerTest.class,
         HstoreChannelSecurityTest.class,
         SchemaTaskSecurityTest.class,
@@ -276,7 +277,6 @@ import org.junit.runners.Suite;
         HugeElementViewTest.class,
         HugePrimaryKeyTest.class,
         ShortestPathTraverserTest.class,
-        BoundedTraversalsTest.class,
         ConcurrentVerticesConsumerTest.class,
 
         /* cmd */
