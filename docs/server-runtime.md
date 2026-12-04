@@ -11,6 +11,22 @@ The runtime uses TinkerPop 3.8.1 and Groovy 4.0.25. Build and run every module w
 17. Applications migrating from TinkerPop 3.5.1 must review the full version interval,
 including the configuration changes below.
 
+### Audit log rate
+
+`auth.audit_log_rate` limits authentication-proxy audit records per user. The default rate
+is `1000.0`. At `0`, the proxy emits no audit records. Authentication and
+authorization continue to run.
+
+For a positive rate below `1`, the first record can be logged immediately. At `0.5`,
+subsequent records are at least two seconds apart while the user's limiter remains in
+the cache. The limiter state is held in memory and resets when the cache entry is
+removed or the Server restarts.
+
+For values of `1` or above, the record limit is the integer part of the rate, capped at
+`Integer.MAX_VALUE`. For example, `1.9` sets a limit of one record. The existing timer
+runs once per second and clears the count only when it has reached the limit.
+A partial count carries forward.
+
 ### Required JVM module options
 
 Server, store initialization, store dumping and Gremlin Console always load the

@@ -22,6 +22,7 @@ import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.atomic.LongAdder;
 
+import org.apache.hugegraph.config.AuthOptions;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.util.FixedTimerWindowRateLimiter;
@@ -75,6 +76,22 @@ public abstract class RateLimiterTest {
         @Override
         public RateLimiter newRateLimiter(int rate) {
             return new FixedTimerWindowRateLimiter(rate);
+        }
+
+        @Test
+        public void testZeroAndLegacyRates() {
+            double defaultRate = AuthOptions.AUTH_AUDIT_LOG_RATE.defaultValue();
+            Assert.assertEquals(1000.0, defaultRate, 0.0);
+            for (double rate : new double[]{0.0, 1.0, 1.75, defaultRate}) {
+                RateLimiter limiter = RateLimiter.create(rate);
+                Assert.assertInstanceOf(FixedTimerWindowRateLimiter.class, limiter);
+                Timer timer = Whitebox.getInternalState(limiter, "timer");
+                timer.cancel();
+                for (int i = 0; i < (int) rate; i++) {
+                    Assert.assertTrue(limiter.tryAcquire());
+                }
+                Assert.assertFalse(limiter.tryAcquire());
+            }
         }
 
         @Test
