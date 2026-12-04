@@ -32,7 +32,6 @@ import org.apache.hugegraph.traversal.algorithm.steps.EdgeStep;
 import org.apache.hugegraph.util.E;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
-import org.apache.tinkerpop.gremlin.util.iterator.IteratorUtils;
 
 public class MultiNodeShortestPathTraverser extends OltpTraverser {
 
@@ -68,12 +67,25 @@ public class MultiNodeShortestPathTraverser extends OltpTraverser {
     public WrappedListPath multiNodeShortestPath(Iterator<Vertex> vertices,
                                                  EdgeStep step, int maxDepth,
                                                  long capacity) {
-        List<Vertex> vertexList = IteratorUtils.list(vertices);
-        int vertexCount = vertexList.size();
-        E.checkState(vertexCount >= 2 && vertexCount <= MAX_VERTICES,
-                     "The number of vertices of multiple node shortest path " +
-                     "must in [2, %s], but got: %s",
-                     MAX_VERTICES, vertexList.size());
+        List<Vertex> vertexList = newList(MAX_VERTICES + 1);
+        int vertexCount;
+        Throwable failure = null;
+        try {
+            // One extra vertex distinguishes an input at the limit from an oversized input.
+            while (vertexList.size() <= MAX_VERTICES && vertices.hasNext()) {
+                vertexList.add(vertices.next());
+            }
+            vertexCount = vertexList.size();
+            E.checkState(vertexCount >= 2 && vertexCount <= MAX_VERTICES,
+                         "The number of vertices of multiple node shortest path " +
+                         "must in [2, %s], but got: %s",
+                         MAX_VERTICES, vertexCount);
+        } catch (RuntimeException | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            closeIterator(vertices, failure);
+        }
         List<Pair<Id, Id>> pairs = newList();
         cmn(vertexList, vertexCount, 2, 0, null, r -> {
             Id source = ((HugeVertex) r.get(0)).id();

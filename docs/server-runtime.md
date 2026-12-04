@@ -505,6 +505,16 @@ its bulk. It is not replaced by a single backend count. For example, with three
 vertices, `g.V().V().count()` returns `9L`, while `g.V().count()` returns `3L` and
 remains eligible for count optimization.
 
+### Bounded traversals
+
+`multinodeshortestpath` requires 2 to 10 vertices returned by the graph lookup. Only
+resolved vertices count toward this range. The traverser reads up to the eleventh
+vertex to detect an oversized input and closes the input before computing paths.
+
+`neighborrank` combines contributions to each vertex before retaining the highest
+scores up to the layer capacity. Only the retained vertices can expand into the
+next layer. The per-step `top` controls how many ranking entries the response shows.
+
 ### Read-only application checks
 
 Run these against an existing graph, replacing the label, keys and values with ones
