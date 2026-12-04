@@ -20,13 +20,16 @@ GROUP="hugegraph"
 # current repository name
 REPO="${GROUP}"
 # release version (input by committer)
-RELEASE_VERSION=$1
-USERNAME=$2
-PASSWORD=$3
+RELEASE_VERSION=${1:-}
+USERNAME=${2:-}
+PASSWORD=${3:-}
 # git release branch (check it carefully)
 GIT_BRANCH="release-${RELEASE_VERSION}"
 
-RELEASE_VERSION=${RELEASE_VERSION:?"Please input the release version behind script"}
+if [[ -z "${RELEASE_VERSION}" ]]; then
+  printf 'Usage: %s RELEASE_VERSION [SVN_USERNAME [SVN_PASSWORD]]\n' "${0##*/}" >&2
+  exit 2
+fi
 
 WORK_DIR=$(
   cd "$(dirname "$0")" || exit
@@ -35,6 +38,17 @@ WORK_DIR=$(
 cd "${WORK_DIR}" || exit
 echo "Current work dir: $(pwd)"
 
+BINARY_ARCHIVE="../../target/apache-${REPO}-${RELEASE_VERSION}.tar.gz"
+if [[ ! -f "${BINARY_ARCHIVE}" || ! -r "${BINARY_ARCHIVE}" ]]; then
+  printf 'Required HugeGraph binary archive is missing or unreadable: %s\n' "${BINARY_ARCHIVE}" >&2
+  printf 'Build the matching binary distribution before running this release script.\n' >&2
+  exit 1
+fi
+if ! RELEASE_COMMIT=$(git rev-parse --verify --quiet "${GIT_BRANCH}^{commit}"); then
+  printf "Unable to resolve local release branch '%s'.\n" "${GIT_BRANCH}" >&2
+  exit 1
+fi
+
 # clean old dir then build a new one
 rm -rf dist && mkdir -p dist/apache-${REPO}
 
@@ -42,12 +56,11 @@ rm -rf dist && mkdir -p dist/apache-${REPO}
 cd ../../ && echo "Package source in: $(pwd)"
 git archive --format=tar.gz \
   --output="install-dist/scripts/dist/apache-${REPO}/apache-${REPO}-${RELEASE_VERSION}-src.tar.gz" \
-  --prefix=apache-${REPO}-"${RELEASE_VERSION}"-src/ "${GIT_BRANCH}" || exit
+  --prefix=apache-${REPO}-"${RELEASE_VERSION}"-src/ "${RELEASE_COMMIT}" || exit
 cd - || exit
 
-# step2: copy the binary file (Optional)
-# Note: it's optional for project to generate binary package (skip this step if not need)
-cp -v ../../target/apache-${REPO}-"${RELEASE_VERSION}".tar.gz dist/apache-${REPO} || exit
+# step2: copy the matching convenience binary for this release workflow
+cp -v "${BINARY_ARCHIVE}" "dist/apache-${REPO}" || exit
 
 # step3: sign + hash
 ##### 3.1 sign in source & binary package
