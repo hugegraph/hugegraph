@@ -61,6 +61,7 @@ import org.apache.hugegraph.backend.store.BackendTable;
 import org.apache.hugegraph.backend.store.hstore.HstoreSessions.Session;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.exception.ConnectionException;
 import org.apache.hugegraph.iterator.CIter;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.type.HugeTableType;
@@ -94,7 +95,7 @@ public abstract class HstoreStore extends AbstractBackendStore<Session> {
     private final Map<Integer, HstoreTable> tables;
     private final ReadWriteLock storeLock;
     private boolean isGraphStore;
-    private HstoreSessions sessions;
+    private volatile HstoreSessions sessions;
 
     public HstoreStore(final BackendStoreProvider provider,
                        String namespace, String store) {
@@ -212,27 +213,42 @@ public abstract class HstoreStore extends AbstractBackendStore<Session> {
     public synchronized void open(HugeConfig config) {
         E.checkNotNull(config, "config");
 
-        if (this.sessions == null) {
-            this.sessions = new HstoreSessionsImpl(config, this.namespace,
-                                                   this.store);
-        }
-
-        String graphStore = config.get(CoreOptions.STORE_GRAPH);
-        this.isGraphStore = this.store.equals(graphStore);
-        assert this.sessions != null;
-        if (!this.sessions.closed()) {
+        boolean graphStore = this.store.equals(config.get(CoreOptions.STORE_GRAPH));
+        HstoreSessions pool = this.sessions;
+        if (pool != null && !pool.closed()) {
             LOG.debug("Store {} has been opened before", this.store);
-            this.sessions.useSession();
+            pool.useSession();
+            this.isGraphStore = graphStore;
             return;
         }
 
+        // Keep even a reused pool private until the opening thread has a session.
+        this.sessions = null;
         try {
-            // NOTE: won't throw error even if connection refused
-            this.sessions.open();
-        } catch (Exception e) {
-            LOG.error("Failed to open Hstore '{}':{}", this.store, e);
+            if (pool == null) {
+                pool = new HstoreSessionsImpl(config, this.namespace, this.store);
+            }
+            pool.open();
+            pool.session();
+        } catch (Throwable failure) {
+            if (pool != null) {
+                try {
+                    pool.closeAfterFailedOpen();
+                } catch (Throwable closeFailure) {
+                    if (closeFailure != failure) {
+                        failure.addSuppressed(closeFailure);
+                    }
+                }
+            }
+            if (failure instanceof Error error) {
+                throw error;
+            }
+            throw new ConnectionException("Failed to open HStore '%s/%s'", failure,
+                                          this.namespace, this.store);
         }
-        this.sessions.session();
+
+        this.isGraphStore = graphStore;
+        this.sessions = pool;
         LOG.debug("Store opened: {}", this.store);
     }
 
@@ -246,8 +262,8 @@ public abstract class HstoreStore extends AbstractBackendStore<Session> {
 
     @Override
     public boolean opened() {
-        this.checkConnectionOpened();
-        return this.sessions.session().opened();
+        HstoreSessions pool = this.sessions;
+        return pool != null && !pool.closed() && pool.session().opened();
     }
 
     @Override
@@ -650,9 +666,6 @@ public abstract class HstoreStore extends AbstractBackendStore<Session> {
         this.checkOpened();
         Session session = this.sessions.session();
         session.rollback();
-    }
-
-    private void checkConnectionOpened() {
     }
 
     @Override

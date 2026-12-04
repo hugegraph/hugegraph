@@ -27,7 +27,6 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.NotImplementedException;
@@ -78,7 +77,6 @@ public class HstoreSessionsImpl extends HstoreSessions {
     private final HugeConfig config;
     private final HstoreSession session;
     private final Map<String, Integer> tables;
-    private final AtomicInteger refCount;
     private final String graphName;
 
     public HstoreSessionsImpl(HugeConfig config, String database, String store) {
@@ -88,7 +86,6 @@ public class HstoreSessionsImpl extends HstoreSessions {
         this.initStoreNode(config);
         this.session = new HstoreSession(this.config, graphName);
         this.tables = new ConcurrentHashMap<>();
-        this.refCount = new AtomicInteger(1);
     }
 
     public static HgStoreClient getHgStoreClient() {
@@ -220,21 +217,8 @@ public class HstoreSessionsImpl extends HstoreSessions {
 
     @Override
     protected synchronized void doClose() {
-        this.checkValid();
-        if (this.refCount != null) {
-            if (this.refCount.decrementAndGet() > 0) {
-                return;
-            }
-            if (this.refCount.get() != 0) {
-                return;
-            }
-        }
-        assert this.refCount.get() == 0;
         this.tables.clear();
         this.session.close();
-    }
-
-    private void checkValid() {
     }
 
     private static class ColumnIterator<T extends HgKvIterator> implements
