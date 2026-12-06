@@ -545,6 +545,14 @@ The response has rows under `result.data`; each row is a map and `nodeId` is a J
 scalar, not a HugeGraph internal ID class. The Cypher API test covers this shape, nested
 IDs and paths.
 
+### PersonalRank iterations
+
+For `POST /graphspaces/{graphspace}/graphs/{graph}/traversers/personalrank`,
+a successful request runs exactly `max_depth` iterations. The default is 5 and
+the allowed range is 2 through 5,000. The API still accepts `max_diff` in
+`(0, 1]` with a default of `0.0001`. This parameter does not affect the rank
+calculation or cause early stopping.
+
 ## HTTP request errors
 
 The supplied WebSocket/HTTP channelizer releases each HTTP request buffer once,
