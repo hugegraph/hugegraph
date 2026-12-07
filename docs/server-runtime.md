@@ -62,7 +62,12 @@ Server finishes PD registration and opens the first usable session before making
 new HStore session pool available. If either step fails, the open call reports the
 original cause and attempts to close the partial pool. If graph initialization or
 clearing fails after borrowing stores, Server attempts to release each borrow and
-reports the original error. Resolve the reported cause before retrying.
+reports the original error. If a connection failure aborts graph creation,
+Server closes the failed graph instance and removes its registration when
+cleanup succeeds. If cleanup fails, the instance is kept for cleanup and stays
+out of graph lookups and listings. Resolve the reported cause before retrying
+creation. The retry finishes cleaning up the existing instance before opening
+a replacement.
 
 ### Launcher GC options
 

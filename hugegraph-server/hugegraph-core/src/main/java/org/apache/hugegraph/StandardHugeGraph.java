@@ -181,7 +181,8 @@ public class StandardHugeGraph implements HugeGraph {
     private final RamTable ramtable;
     private volatile boolean started;
     private volatile boolean closed;
-    private boolean closeCompleted;
+    private volatile boolean closeStarted;
+    private volatile boolean closeCompleted;
     private volatile boolean dropBackendCleared;
     private final LoadingMode loadingMode = new LoadingMode(this::spaceGraphName);
     private volatile GraphReadMode readMode;
@@ -392,6 +393,14 @@ public class StandardHugeGraph implements HugeGraph {
             LOG.warn("The tx is not closed while graph '{}' is closed", this);
         }
         return this.closed;
+    }
+
+    boolean closeStarted() {
+        return this.closeStarted;
+    }
+
+    boolean closeCompleted() {
+        return this.closeCompleted;
     }
 
     void closeCurrentThreadTransaction() {
@@ -1188,10 +1197,11 @@ public class StandardHugeGraph implements HugeGraph {
 
     @Override
     public synchronized void close() throws Exception {
-        if (this.closed() && this.closeCompleted) {
+        if (this.closeCompleted) {
             return;
         }
-
+        // Pre-drain may close some resources even when later steps fail.
+        this.closeStarted = true;
         LOG.info("Close graph {}", this);
         Throwable failure = null;
         for (Runnable close : new Runnable[]{() -> {

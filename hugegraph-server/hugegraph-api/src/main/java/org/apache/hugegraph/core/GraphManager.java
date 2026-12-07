@@ -75,6 +75,7 @@ import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.config.TypedOption;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.event.EventHub.NotifyResult;
+import org.apache.hugegraph.exception.ConnectionException;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.exception.NotSupportException;
@@ -177,6 +178,7 @@ public final class GraphManager {
     private final Map<String, Service> services;
     //FIXME: add one class like graphKey as key,which contains graphSpace and graphName
     private final Map<String, Graph> graphs;
+    private final Map<String, HugeGraph> failedGraphCreations;
     private final Set<String> localGraphs;
     private final Set<String> removingGraphs;
     // Guarded by this manager monitor; placement-event tokens are consumed independently.
@@ -231,6 +233,7 @@ public final class GraphManager {
         this.services = new ConcurrentHashMap<>();
         // key is graphSpaceName + "-" + graphName
         this.graphs = new ConcurrentHashMap<>();
+        this.failedGraphCreations = new ConcurrentHashMap<>();
         this.removingGraphs = ConcurrentHashMap.newKeySet();
         this.rpcRemovingOwners = Collections.newSetFromMap(new IdentityHashMap<>());
         this.pendingGraphAdds = new HashSet<>();
@@ -719,6 +722,9 @@ public final class GraphManager {
     }
 
     public void reload() {
+        for (String name : this.failedGraphCreations.keySet()) {
+            this.closeFailedGraphCreation(name);
+        }
         // Remove graphs from GraphManager
         for (String graph : this.graphs.keySet()) {
             String[] parts = graph.split(DELIMITER);
@@ -1578,7 +1584,7 @@ public final class GraphManager {
 
     private void dropGraphLocal(HugeGraph graph) {
         graph.drop();
-        HugeFactory.remove(graph);
+        removeFactoryRegistration(graph);
     }
 
     public HugeGraph createGraph(String graphSpace, String name, String creator,
@@ -1810,6 +1816,13 @@ public final class GraphManager {
     }
 
     public void close() {
+        for (String name : this.failedGraphCreations.keySet()) {
+            try {
+                this.closeFailedGraphCreation(name);
+            } catch (RuntimeException | Error failure) {
+                LOG.warn("Failed to close unpublished graph '{}'", name, failure);
+            }
+        }
         for (Map.Entry<String, Graph> entry : this.graphs.entrySet()) {
             Graph graph = entry.getValue();
             try {
@@ -2002,7 +2015,7 @@ public final class GraphManager {
             });
             this.notifyEventLenient(Events.GRAPH_DROP, graph);
             synchronized (this) {
-                HugeFactory.remove(graph);
+                removeFactoryRegistration(graph);
                 this.graphs.remove(graphName, graph);
                 this.rpcRemovingOwners.remove(graph);
             }
@@ -2212,6 +2225,10 @@ public final class GraphManager {
         HugeGraphAuthProxy.runAsAdmin(graph::unregisterRpcServices);
     }
 
+    private static void removeFactoryRegistration(HugeGraph graph) {
+        HugeGraphAuthProxy.runAsAdmin(() -> HugeFactory.removeIfCurrent(graph.hugegraph()));
+    }
+
     private synchronized boolean unpublishGraph(HugeGraph graph) {
         String name = graph.spaceGraphName();
         if (this.graphs.get(name) != graph) {
@@ -2305,6 +2322,7 @@ public final class GraphManager {
 
     private HugeGraph createGraph(String graphSpace, HugeConfig config,
                                   AuthManager authManager, boolean init) {
+        this.closeFailedGraphCreation(spaceGraphName(graphSpace, config.get(CoreOptions.STORE)));
         // open succeed will fill graph instance into HugeFactory graphs(map)
         HugeGraph graph;
         try {
@@ -2327,18 +2345,37 @@ public final class GraphManager {
             try {
                 graph.initBackend();
                 graph.serverStarted(globalNodeRoleInfo);
-            } catch (BackendException e) {
+            } catch (BackendException | ConnectionException e) {
                 try {
                     graph.close();
-                    HugeFactory.remove(graph);
-                } catch (Exception e1) {
-                    e.addSuppressed(e1);
-                    this.graphs.putIfAbsent(graph.spaceGraphName(), graph);
+                    removeFactoryRegistration(graph);
+                } catch (Exception | Error cleanup) {
+                    if (e != cleanup) {
+                        e.addSuppressed(cleanup);
+                    }
+                    this.failedGraphCreations.putIfAbsent(graph.spaceGraphName(), graph);
                 }
                 throw e;
             }
         }
         return graph;
+    }
+
+    private boolean closeFailedGraphCreation(String name) {
+        HugeGraph graph = this.failedGraphCreations.get(name);
+        if (graph == null) {
+            return false;
+        }
+        HugeGraphAuthProxy.runAsAdmin(() -> {
+            try {
+                graph.close();
+            } catch (Exception failure) {
+                throw new HugeException("Failed to close unpublished graph '%s'", failure, name);
+            }
+        });
+        removeFactoryRegistration(graph);
+        this.failedGraphCreations.remove(name, graph);
+        return true;
     }
 
     /**
@@ -2449,6 +2486,9 @@ public final class GraphManager {
         String key = String.join(DELIMITER, graphSpace, name);
         Graph graph = this.graphs.get(key);
         if (graph == null) {
+            if (this.failedGraphCreations.containsKey(key)) {
+                return null;
+            }
             if (isPDEnabled()) {
                 Map<String, Map<String, Object>> configs =
                         this.metaManager.graphConfigs(graphSpace);
@@ -2477,11 +2517,15 @@ public final class GraphManager {
     }
 
     public void dropGraphLocal(String name) {
-        HugeGraph graph = this.graph(DEFAULT_GRAPH_SPACE_SERVICE_NAME + "-" + name);
         E.checkArgument(this.conf.get(ServerOptions.ENABLE_DYNAMIC_CREATE_DROP),
                         "Not allowed to drop graph '%s' dynamically, " +
                         "please set `enable_dynamic_create_drop` to true.",
                         name);
+        String key = this.defaultSpaceGraphName(name);
+        if (this.closeFailedGraphCreation(key)) {
+            return;
+        }
+        HugeGraph graph = this.graph(key);
         E.checkArgumentNotNull(graph, "The graph '%s' doesn't exist", name);
         E.checkArgument(this.graphs.size() > 1,
                         "The graph '%s' is the only one, not allowed to delete",
@@ -2513,6 +2557,9 @@ public final class GraphManager {
             return;
         }
 
+        if (this.closeFailedGraphCreation(spaceGraphName(graphSpace, name))) {
+            return;
+        }
         HugeGraph graph = this.graph(graphSpace, name);
         E.checkArgumentNotNull(graph, "The graph '%s' doesn't exist", name);
         this.dropGraph(graphSpace, name, clear, graph, replayPendingAdd);
@@ -2622,7 +2669,7 @@ public final class GraphManager {
                     this.publishGraphSpace(graphSpace, gs);
                 }
                 // Remove the factory binding before permitting same-name creation.
-                HugeFactory.remove(g);
+                removeFactoryRegistration(g);
                 this.graphs.remove(graphName, g);
                 this.rpcRemovingOwners.remove(g);
                 this.failedPeerRemovals.remove(g);
@@ -2692,7 +2739,9 @@ public final class GraphManager {
         }
 
         for (String key : this.metaManager.graphConfigs(graphSpace).keySet()) {
-            graphs.add(key.split(DELIMITER)[1]);
+            if (!this.failedGraphCreations.containsKey(key)) {
+                graphs.add(key.split(DELIMITER)[1]);
+            }
         }
         if (DEFAULT_GRAPH_SPACE_SERVICE_NAME.equals(graphSpace)) {
             String prefix = spaceGraphName(graphSpace, "");
