@@ -582,6 +582,71 @@ public class GraphManagerConfigTest {
     }
 
     @Test
+    public void testFailedLocalGraphCreationRemainsHiddenUntilRetry() throws Exception {
+        this.checkFailedLocalGraphCreationRetry("local_connection_failure", "local_connection_failure");
+    }
+
+    @Test
+    public void testFailedLocalGraphCreationRetriesWithDifferentCase() throws Exception {
+        this.checkFailedLocalGraphCreationRetry("Local_case_connection_failure", "local_case_connection_failure");
+    }
+
+    private void checkFailedLocalGraphCreationRetry(String name, String retryName) throws Exception {
+        GraphManager manager = this.dropManager(name);
+        PropertiesConfiguration properties = new PropertiesConfiguration();
+        properties.setProperty(CoreOptions.BACKEND.name(), "memory");
+        properties.setProperty(CoreOptions.STORE.name(), name);
+        HugeConfig config = new HugeConfig(properties);
+        HugeGraph candidate = HugeFactory.open(config);
+        String key = candidate.spaceGraphName();
+        String graphsDir = Whitebox.getInternalState(manager, "graphsDir");
+        String configPrefix = "gremlin.graph=" + TrackedAuthMemoryGraph.class.getName() +
+                              "\nbackend=memory\nstore=";
+        BackendStoreProvider provider = Mockito.spy(candidate.storeProvider());
+        Whitebox.setInternalState(candidate, "storeProvider", provider);
+        ConnectionException failure = new ConnectionException("store unavailable");
+        ConnectionException reopen = new ConnectionException("store still unavailable");
+        Mockito.doThrow(failure, reopen).when(provider).loadSchemaStore(config);
+        IllegalStateException cleanup = new IllegalStateException("cleanup failed");
+        Mockito.doThrow(cleanup).doCallRealMethod().when(provider).close();
+        try {
+            HugeGraphAuthProxy.runAsAdmin(() -> {
+                Assert.assertThrows(ConnectionException.class,
+                                    () -> manager.createGraphLocal(name, configPrefix + name + "\n"),
+                                    actual -> Assert.assertSame(failure, actual));
+                Assert.assertTrue(manager.graph(key) == null);
+                Assert.assertTrue(manager.graph(candidate.graphSpace(), retryName) == null);
+                Assert.assertFalse(manager.graphs().contains(key));
+                Assert.assertFalse(manager.graphs(candidate.graphSpace()).contains(name));
+                Assert.assertFalse(new File(graphsDir, name + ".properties").exists());
+                Assert.assertEquals(1, failure.getSuppressed().length);
+                Assert.assertSame(cleanup, failure.getSuppressed()[0]);
+                Mockito.verify(provider).loadSchemaStore(config);
+                Mockito.verify(provider, Mockito.never()).clear();
+                Mockito.verify(provider).close();
+                Assert.assertThrows(IllegalStateException.class, () -> HugeFactory.open(config),
+                                    actual -> Assert.assertContains("cleanup has not finished", actual.getMessage()));
+
+                TaskManager.setContext(HugeAuthenticator.User.ADMIN.toJson());
+                HugeGraph replacement = manager.createGraphLocal(retryName, configPrefix + retryName + "\n");
+                Assert.assertNotSame(candidate, replacement.hugegraph());
+                Assert.assertSame(replacement, manager.graph(candidate.graphSpace(), retryName));
+                Assert.assertTrue(new File(graphsDir, retryName + ".properties").isFile());
+                Mockito.verify(provider, Mockito.times(2)).close();
+            });
+        } finally {
+            HugeGraphAuthProxy.runAsAdmin(manager::close);
+            if (TrackedAuthMemoryGraph.last != null) {
+                HugeGraphAuthProxy.runAsAdmin(() ->
+                        HugeFactory.removeIfCurrent(TrackedAuthMemoryGraph.last.hugegraph()));
+            }
+            TrackedAuthMemoryGraph.last = null;
+            candidate.close();
+            HugeFactory.removeIfCurrent(candidate);
+        }
+    }
+
+    @Test
     public void testGraphDropDoesNotEvictConcurrentFactoryReplacement() throws Exception {
         String name = "local_drop_factory_replacement";
         GraphManager manager = this.dropManager(name);
@@ -643,7 +708,8 @@ public class GraphManagerConfigTest {
         CountDownLatch ready = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicReference<Future<?>> transaction = new AtomicReference<>();
-        IllegalStateException rejected = new IllegalStateException("candidate RPC export rejected");
+        RuntimeException rejected = create ? new ConnectionException("candidate RPC export rejected") :
+                                    new IllegalStateException("candidate RPC export rejected");
         Mockito.doAnswer(invocation -> {
             HugeGraph graph = TrackedSharedMemoryGraph.last;
             Assert.assertNotNull(graph);
@@ -670,7 +736,7 @@ public class GraphManagerConfigTest {
             String configText = "gremlin.graph=" + TrackedSharedMemoryGraph.class.getName() +
                                 "\nbackend=memory\nstore=" + name + "\n";
             if (create) {
-                Assert.assertThrows(IllegalStateException.class, () -> manager.createGraphLocal(name, configText),
+                Assert.assertThrows(ConnectionException.class, () -> manager.createGraphLocal(name, configText),
                                     caught -> Assert.assertSame(rejected, caught));
             } else {
                 File config = this.temporary.newFile(name + ".properties");

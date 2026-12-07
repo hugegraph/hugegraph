@@ -64,10 +64,11 @@ original cause and attempts to close the partial pool. If graph initialization o
 clearing fails after borrowing stores, Server attempts to release each borrow and
 reports the original error. If a connection failure aborts graph creation,
 Server closes the failed graph instance and removes its registration when
-cleanup succeeds. If cleanup fails, the instance is kept for cleanup and stays
-out of graph lookups and listings. Resolve the reported cause before retrying
-creation. The retry finishes cleaning up the existing instance before opening
-a replacement.
+cleanup succeeds. For local creation, Server writes the graph config after
+initialization and preserves existing backend data during connection-failure
+cleanup. If cleanup fails, the instance is kept for cleanup and stays out of
+graph lookups and listings. Resolve the reported cause before retrying creation.
+The retry finishes cleaning up the existing instance before opening a replacement.
 
 ### Launcher GC options
 
