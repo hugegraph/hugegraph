@@ -17,11 +17,11 @@
 
 package org.apache.hugegraph.store.node.grpc;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyByte;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -73,10 +73,10 @@ import org.apache.hugegraph.store.pd.PdProvider;
 import org.apache.hugegraph.store.raft.RaftClosure;
 import org.apache.hugegraph.store.util.HgRaftError;
 import org.apache.hugegraph.store.util.HgStoreConst;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 
 import com.alipay.sofa.jraft.Status;
 
@@ -87,7 +87,7 @@ import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 
-class BatchWriteReceiptTest {
+public class BatchWriteReceiptTest {
 
     private static final String GRAPH = "receipt-test";
     private static final int FIRST = 31;
@@ -103,8 +103,8 @@ class BatchWriteReceiptTest {
     private Server server;
     private ManagedChannel channel;
 
-    @BeforeEach
-    void startServer() throws Exception {
+    @Before
+    public void startServer() throws Exception {
         this.store = mock(HgStoreNodeService.class);
         this.pd = mock(PdProvider.class);
         when(this.pd.getGraphManager()).thenReturn(mock(GraphManager.class));
@@ -129,8 +129,8 @@ class BatchWriteReceiptTest {
         this.client = HgStoreSessionGrpc.newBlockingStub(this.channel);
     }
 
-    @AfterEach
-    void stopServer() throws InterruptedException {
+    @After
+    public void stopServer() throws InterruptedException {
         AbstractGrpcClient.closeChannel(this.serverName + "-" + FIRST);
         AbstractGrpcClient.closeChannel(this.serverName + "-" + SECOND);
         if (this.channel != null) {
@@ -142,7 +142,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void reportsAnUnknownOutcomeWhenAPartitionHasNotCompleted() {
+    public void reportsAnUnknownOutcomeWhenAPartitionHasNotCompleted() {
         this.recordRaftCalls((partition, done) -> {
             if (partition == FIRST) {
                 complete(done, HgGrpc.success());
@@ -157,7 +157,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void aRepeatedCallbackCannotStandInForAnotherPartition() {
+    public void aRepeatedCallbackCannotStandInForAnotherPartition() {
         this.recordRaftCalls((partition, done) -> {
             if (partition == FIRST) {
                 complete(done, HgGrpc.success());
@@ -170,7 +170,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void preservesTheLeaderHintFromACompletedFailure() {
+    public void preservesTheLeaderHintFromACompletedFailure() {
         this.recordRaftCalls((partition, done) -> {
             if (partition == FIRST) {
                 complete(done, HgGrpc.success());
@@ -190,7 +190,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void preservesAnApplyFailureWhenRaftCompleted() {
+    public void preservesAnApplyFailureWhenRaftCompleted() {
         this.recordRaftCalls((partition, done) ->
                 complete(done, partition == FIRST ? HgGrpc.success() :
                                HgGrpc.fail("apply failed")));
@@ -201,7 +201,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void returnsSuccessWhenAllPartitionsCompleted() {
+    public void returnsSuccessWhenAllPartitionsCompleted() {
         this.recordRaftCalls((partition, done) -> complete(done, HgGrpc.success()));
 
         assertEquals(ResCode.RES_CODE_OK, this.batch(FIRST, SECOND).getStatus().getCode());
@@ -209,7 +209,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void waitsForDelayedSuccessfulAndFailedCallbacks() throws Exception {
+    public void waitsForDelayedSuccessfulAndFailedCallbacks() throws Exception {
         this.raft.setRpcTimeOut(4_000);
         this.assertDelayedReceipt(HgGrpc.success());
         this.assertDelayedReceipt(HgGrpc.fail("late apply failure"));
@@ -234,7 +234,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void javaClientReturnsSingleWriteTimeoutWithoutReplay() throws Exception {
+    public void javaClientReturnsSingleWriteTimeoutWithoutReplay() throws Exception {
         HgStoreSession session = this.storeClient();
         HgOwnerKey key = HgOwnerKey.of(new byte[]{FIRST}, new byte[]{1});
 
@@ -248,7 +248,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void javaClientKeepsOneAttemptForADistributedCommitWithPartialSuccess() throws Exception {
+    public void javaClientKeepsOneAttemptForADistributedCommitWithPartialSuccess() throws Exception {
         this.recordRaftCalls((partition, done) -> {
             if (partition == FIRST) {
                 complete(done, HgGrpc.success());
@@ -270,7 +270,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void successfulRaftStatusWithoutAnApplyResponseCannotReturnSuccess() {
+    public void successfulRaftStatusWithoutAnApplyResponseCannotReturnSuccess() {
         this.recordRaftCalls((partition, done) -> done.run(Status.OK()));
 
         FeedbackRes response = this.batch(FIRST);
@@ -279,7 +279,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void keepsBroadcastsWithoutLocalLeadersAsNoOps() {
+    public void keepsBroadcastsWithoutLocalLeadersAsNoOps() {
         when(this.store.getGraphLeaderPartitionIds(GRAPH)).thenReturn(List.of());
         this.recordRaftCalls((partition, done) -> complete(done, HgGrpc.success()));
 
@@ -293,13 +293,13 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void acceptsAnEmptyBatchWithoutLookingUpRoutes() {
+    public void acceptsAnEmptyBatchWithoutLookingUpRoutes() {
         assertEquals(ResCode.RES_CODE_OK, this.batch().getStatus().getCode());
         verifyNoInteractions(this.pd, this.store);
     }
 
     @Test
-    void rejectsWritesWithoutAGraph() {
+    public void rejectsWritesWithoutAGraph() {
         StatusRuntimeException error = assertThrows(StatusRuntimeException.class, () ->
                 this.client.withDeadlineAfter(5, TimeUnit.SECONDS).batch(request("", FIRST)));
 
@@ -308,7 +308,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void aCallbackPublishesItsOutcomeBeforeReleasingTheWaiter() throws Exception {
+    public void aCallbackPublishesItsOutcomeBeforeReleasingTheWaiter() throws Exception {
         BatchGrpcClosure<FeedbackRes> batch = new BatchGrpcClosure<>(1);
         RaftClosure callback = batch.newRaftClosure();
         CountDownLatch readingOutcome = new CountDownLatch(1);
@@ -342,7 +342,7 @@ class BatchWriteReceiptTest {
     }
 
     @Test
-    void interruptReturnsCancellationAndPreservesInterruptStatus() {
+    public void interruptReturnsCancellationAndPreservesInterruptStatus() {
         BatchGrpcClosure<FeedbackRes> batch = new BatchGrpcClosure<>(1);
         RecordingObserver observer = new RecordingObserver();
         Thread.currentThread().interrupt();
@@ -423,7 +423,7 @@ class BatchWriteReceiptTest {
         done.run(Status.OK());
     }
 
-    private static void assertDeadline(Executable call) {
+    private static void assertDeadline(ThrowingRunnable call) {
         StatusRuntimeException error = assertThrows(StatusRuntimeException.class, call);
         assertEquals(io.grpc.Status.Code.DEADLINE_EXCEEDED, error.getStatus().getCode());
         assertTrue(error.getStatus().getDescription().contains("outcome is unknown"));

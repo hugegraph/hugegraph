@@ -464,6 +464,7 @@ reports success. If the wait for Raft expires, the RPC returns
 `DEADLINE_EXCEEDED`. A partition may already have applied its writes when the
 caller receives that status. Check the affected data before submitting a new
 write, especially when the same operation would change the data again.
+
 During a rolling upgrade, upgrade applications that use the Store Java client
 before the Store nodes. The updated client returns a write deadline directly
 to its caller.
@@ -471,6 +472,13 @@ to its caller.
 For a targeted write, a follower returns a partition-leader error with a
 leader hint when one is available. A broadcast reaches all active Store nodes.
 A node with no local leader for the graph applies no broadcast entries.
+
+### Table, Graph and Cleaning Timeouts
+
+The same unknown outcome applies to Raft-backed table changes, graph
+deletion, and partition cleaning. The Store Java client also propagates
+deadlines without retrying table creation, deletion and drop, graph
+truncation, and graph deletion.
 
 ## Backup and Recovery
 
