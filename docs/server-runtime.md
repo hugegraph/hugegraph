@@ -441,6 +441,14 @@ To fix incomplete coverage, specify an indexed label, for example
 query predicates to every candidate label. Explicit-ID lookups and adjacency
 filtering do not introduce a global property-index coverage requirement.
 
+### Edge existence limits
+
+For an edge-existence request without a label, `limit` caps the number of
+outgoing edges returned for the requested target. The result iterator applies
+the active query capacity to the candidates it receives and reports a capacity
+error when it needs to examine more. It stops consuming candidates when it
+reaches the result limit. Storage backends can buffer candidates in advance.
+
 ### Predicate and value compatibility
 
 Version-specific handling retains negated predicates and filtering barriers where
