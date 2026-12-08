@@ -347,6 +347,26 @@ public class NodeTxExecutorTest {
     }
 
     @Test
+    public void testAggregateReportsDeadlineRegardlessOfFailureOrder() {
+        for (boolean deadlineFirst : new boolean[]{true, false}) {
+            RuntimeException unavailable = Status.UNAVAILABLE.asRuntimeException();
+            RuntimeException deadline = Status.DEADLINE_EXCEEDED
+                    .withDescription("The operation outcome is unknown.")
+                    .withCause(new RuntimeException("transport detail"))
+                    .asRuntimeException();
+            List<Throwable> errors = deadlineFirst ? List.of(deadline, unavailable) :
+                                     List.of(unavailable, deadline);
+
+            HgStoreClientException failure = NodeTxExecutor.aggregate(errors);
+
+            assertEquals(Status.Code.DEADLINE_EXCEEDED, Status.fromThrowable(failure).getCode());
+            assertEquals(NodeTxExecutor.Failure.DEADLINE, NodeTxExecutor.classify(failure));
+            assertEquals(1, failure.getSuppressed().length);
+            assertSame(unavailable, failure.getSuppressed()[0]);
+        }
+    }
+
+    @Test
     public void testAllRetryableCommitFailuresAreRetried() {
         HgStoreSession a = mock(HgStoreSession.class);
         HgStoreSession b = mock(HgStoreSession.class);

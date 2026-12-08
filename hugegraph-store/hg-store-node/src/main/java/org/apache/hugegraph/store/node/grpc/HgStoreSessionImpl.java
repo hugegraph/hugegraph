@@ -55,6 +55,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import com.google.protobuf.ByteString;
 
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 
@@ -208,6 +209,17 @@ public class HgStoreSessionImpl extends HgStoreSessionGrpc.HgStoreSessionImplBas
     public void batch(BatchReq request, StreamObserver<FeedbackRes> observer) {
         String graph = request.getHeader().getGraph();
         List<BatchEntry> list = request.getWriteReq().getEntryList();
+        if (list.isEmpty()) {
+            observer.onNext(FeedbackRes.newBuilder().setStatus(HgGrpc.success()).build());
+            observer.onCompleted();
+            return;
+        }
+        if (graph.isEmpty()) {
+            observer.onError(Status.INVALID_ARGUMENT.withDescription("A batch write requires a graph")
+                                                    .asRuntimeException());
+            return;
+        }
+
         PdProvider pd = getPD();
         try {
             GraphManager graphManager = pd.getGraphManager();
@@ -263,29 +275,21 @@ public class HgStoreSessionImpl extends HgStoreSessionGrpc.HgStoreSessionImplBas
 
         // Split data by partition
         Map<Integer, List<BatchEntry>> groups = new HashMap<>();
-        list.forEach((entry) -> {
+        for (BatchEntry entry : list) {
             Key startKey = entry.getStartKey();
             if (startKey.getCode() == HgStoreConst.SCAN_ALL_PARTITIONS_ID) {
                 // All Leader partitions
                 List<Integer> ids =
                         storeService.getGraphLeaderPartitionIds(graph);
-                ids.forEach(id -> {
-                    if (!groups.containsKey(id)) {
-                        groups.put(id, new LinkedList<>());
-                    }
-                    groups.get(id).add(entry);
-                });
+                ids.forEach(id -> groups.computeIfAbsent(id, ignored -> new LinkedList<>()).add(entry));
             } else {
                 // According to keyCode to query the belonging partition ID, group by partition ID
                 Integer partitionId =
                         pd.getPartitionByCode(graph, startKey.getCode())
                           .getId();
-                if (!groups.containsKey(partitionId)) {
-                    groups.put(partitionId, new LinkedList<>());
-                }
-                groups.get(partitionId).add(entry);
+                groups.computeIfAbsent(partitionId, ignored -> new LinkedList<>()).add(entry);
             }
-        });
+        }
 
         // Send to different raft to execute
         BatchGrpcClosure<FeedbackRes> closure =
@@ -303,20 +307,7 @@ public class HgStoreSessionImpl extends HgStoreSessionGrpc.HgStoreSessionImplBas
                                      closure.newRaftClosure());
         });
 
-        if (!graph.isEmpty()) {
-            log.debug(" batch: waiting raft...");
-            // Wait for the return result
-            closure.waitFinish(observer, r -> closure.selectError(r),
-                               appConfig.getRaft().getRpcTimeOut());
-            log.debug(" batch: ended waiting");
-        } else {
-            log.info(" batch: there is none of raft leader, graph = {}.",
-                     request.getHeader().getGraph());
-            observer.onNext(
-                    FeedbackRes.newBuilder().setStatus(HgGrpc.success())
-                               .build());
-            observer.onCompleted();
-        }
+        closure.waitFinish(observer, closure::selectError, appConfig.getRaft().getRpcTimeOut());
     }
 
     public void doBatch(int partId, BatchReq request, RaftClosure response) {

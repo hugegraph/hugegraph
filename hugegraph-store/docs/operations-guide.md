@@ -457,6 +457,21 @@ restarting the Store process. Restarting without repairing the cause may replay
 the same failing entry. This protection does not undo writes already performed
 by the failed entry.
 
+### Batch Write Receipts
+
+A Store batch reports success after each targeted Raft partition completes and
+reports success. If the wait for Raft expires, the RPC returns
+`DEADLINE_EXCEEDED`. A partition may already have applied its writes when the
+caller receives that status. Check the affected data before submitting a new
+write, especially when the same operation would change the data again.
+During a rolling upgrade, upgrade applications that use the Store Java client
+before the Store nodes. The updated client returns a write deadline directly
+to its caller.
+
+For a targeted write, a follower returns a partition-leader error with a
+leader hint when one is available. A broadcast reaches all active Store nodes.
+A node with no local leader for the graph applies no broadcast entries.
+
 ## Backup and Recovery
 
 ### Backup Strategies

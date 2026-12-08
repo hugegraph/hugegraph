@@ -25,7 +25,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -122,7 +121,7 @@ final class NodeTxExecutor {
 
     void doCommit() {
         try {
-            this.retryingInvoke(() -> {
+            this.retryingWrite(() -> {
                 if (this.entries.isEmpty()) {
                     return true;
                 }
@@ -236,15 +235,19 @@ final class NodeTxExecutor {
     }
 
     static HgStoreClientException aggregate(Collection<Throwable> failures) {
-        Iterator<Throwable> it = failures.iterator();
-        Throwable first = it.next();
-        Throwable cause = first.getCause() != null ? first.getCause() : first;
+        Optional<Throwable> deadline = failures.stream()
+                .filter(failure -> Status.fromThrowable(failure).getCode() ==
+                                   Status.Code.DEADLINE_EXCEEDED)
+                .findFirst();
+        Throwable primary = deadline.orElseGet(() -> failures.iterator().next());
+        // Keep a deadline on the cause chain, even when another partition failed first.
+        Throwable cause = deadline.isPresent() || primary.getCause() == null ?
+                          primary : primary.getCause();
         HgStoreClientException result = cause instanceof HgStoreClientException failure ?
                                         failure :
                                         HgStoreClientException.of(cause);
-        while (it.hasNext()) {
-            Throwable other = it.next();
-            if (other != result && other != cause) {
+        for (Throwable other : failures) {
+            if (other != primary && other != result && other != cause) {
                 result.addSuppressed(other);
             }
         }
@@ -353,13 +356,13 @@ final class NodeTxExecutor {
 
     private boolean isAllTrue(HgTriple<String, HgOwnerKey, Object> nodeParams,
                               Function<NodeTkv, Boolean> action) {
-        Optional<Boolean> res = retryingInvoke(() -> doAction(nodeParams, action));
+        Optional<Boolean> res = retryingWrite(() -> doAction(nodeParams, action));
         return res.orElse(false);
     }
 
     boolean isAllTrue(Supplier<Stream<HgPair<HgStoreNode, NodeTkv>>> dataSource,
                       Function<SessionData<NodeTkv>, Boolean> action) {
-        Optional<Boolean> res = retryingInvoke(
+        Optional<Boolean> res = retryingWrite(
                 () -> dataSource.get()
                                 .parallel()
                                 .map(
@@ -392,6 +395,14 @@ final class NodeTxExecutor {
     }
 
     <T> Optional<T> retryingInvoke(Supplier<T> supplier) {
+        return this.retryingInvoke(supplier, true);
+    }
+
+    private <T> Optional<T> retryingWrite(Supplier<T> supplier) {
+        return this.retryingInvoke(supplier, false);
+    }
+
+    private <T> Optional<T> retryingInvoke(Supplier<T> supplier, boolean retryDeadline) {
         // Deadlines are counted per call, whatever fails in between: a deadline, a fast
         // NOT_LEADER/UNAVAILABLE while raft is still electing, then another deadline on the
         // same stalled store must not restart the budget, or one call could wait on up to
@@ -416,9 +427,9 @@ final class NodeTxExecutor {
                                         buffer = supplier.get();
                                     } catch (Throwable t) {
                                         Failure failure = classify(t);
-                                        if (failure == Failure.FATAL) {
-                                            // The caller's thread was interrupted or the
-                                            // call was cancelled: fail fast.
+                                        if (failure == Failure.FATAL ||
+                                            (failure == Failure.DEADLINE && !retryDeadline)) {
+                                            // A timed-out write may already have been applied.
                                             log.warn("Not retrying after: {}",
                                                      t.getMessage(), t);
                                             throw HgStoreClientException.of(
@@ -472,11 +483,12 @@ final class NodeTxExecutor {
     /**
      * How a failed attempt is treated by {@link #retryingInvoke}: FATAL is never retried (the
      * caller's thread was interrupted, or the call was cancelled), DEADLINE is retried exactly
-     * once per call (the partition leader may have moved after the failed RPC invalidated the
+     * once on read paths (the partition leader may have moved after the failed RPC invalidated the
      * partition cache; a second deadline, with or without other failures in between, would
      * only wait the full deadline again on the same stalled store, so a call blocks on at
-     * most two deadlines), everything else (transport errors, NOT_LEADER, store replacement)
-     * is retried up to NODE_MAX_RETRYING_TIMES as before. For a parallel commit the failures of
+     * most two deadlines). Writes propagate the first deadline. Other failures such as transport
+     * errors, NOT_LEADER or store replacement are retried up to NODE_MAX_RETRYING_TIMES.
+     * For a parallel commit the failures of
      * the other partitions arrive as suppressed exceptions and are classified too; the most
      * severe class wins.
      */

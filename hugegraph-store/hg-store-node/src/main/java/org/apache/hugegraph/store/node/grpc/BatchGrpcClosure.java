@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -64,32 +65,23 @@ class BatchGrpcClosure<V> {
     }
 
     public RaftClosure newRaftClosure() {
-        return new GrpcClosure<V>() {
-            @Override
-            public void run(Status status) {
-                countDownLatch.countDown();
-                if (status.isOk()) {
-                    results.add(this.getResult());
-                } else {
-                    leaderMap.putAll(this.getLeaderMap());
-                    errorStatus.add(status);
-                }
-            }
-        };
+        return this.newRaftClosure(ignored -> {});
     }
 
-    public RaftClosure newRaftClosure(Consumer<Status> ok) {
+    public RaftClosure newRaftClosure(Consumer<Status> afterCompletion) {
         return new GrpcClosure<V>() {
+
+            private final AtomicBoolean completed = new AtomicBoolean();
+
             @Override
             public void run(Status status) {
-                countDownLatch.countDown();
-                if (status.isOk()) {
-                    results.add(this.getResult());
-                } else {
-                    leaderMap.putAll(this.getLeaderMap());
-                    errorStatus.add(status);
+                if (!this.completed.compareAndSet(false, true)) {
+                    return;
                 }
-                ok.accept(status);
+                // Publish the outcome before releasing the waiting RPC.
+                recordResult(this, status);
+                countDownLatch.countDown();
+                afterCompletion.accept(status);
             }
         };
     }
@@ -103,14 +95,24 @@ class BatchGrpcClosure<V> {
         return new GrpcClosure<V>() {
             @Override
             public void run(Status status) {
-                if (status.isOk()) {
-                    results.add(this.getResult());
-                } else {
-                    leaderMap.putAll(this.getLeaderMap());
-                    errorStatus.add(status);
-                }
+                recordResult(this, status);
             }
         };
+    }
+
+    private void recordResult(GrpcClosure<V> closure, Status status) {
+        if (!status.isOk()) {
+            this.leaderMap.putAll(closure.getLeaderMap());
+            this.errorStatus.add(status);
+            return;
+        }
+        V result = closure.getResult();
+        if (result == null) {
+            this.errorStatus.add(new Status(HgRaftError.UNKNOWN.getNumber(),
+                                           "Raft completed without an operation response"));
+        } else {
+            this.results.add(result);
+        }
     }
 
     public PartitionFaultResponse getErrorResponse() {
@@ -162,25 +164,31 @@ class BatchGrpcClosure<V> {
      */
     public void waitFinish(StreamObserver<V> observer, Function<List<V>, V> ok, long timeout) {
         try {
-            countDownLatch.await(timeout, TimeUnit.MILLISECONDS);
-
-            if (errorStatus.isEmpty()) {  // No error, merge results
-                observer.onNext(ok.apply(results));
-            } else {
-                observer.onNext((V) FeedbackRes.newBuilder()
-                                               .setStatus(ResStatus.newBuilder()
-                                                                   .setCode(ResCode.RES_CODE_FAIL)
-                                                                   .setMsg(getErrorMsg()))
-                                               .setPartitionFaultResponse(this.getErrorResponse())
-                                               .build());
+            if (!this.countDownLatch.await(timeout, TimeUnit.MILLISECONDS)) {
+                observer.onError(io.grpc.Status.DEADLINE_EXCEEDED
+                                      .withDescription("Raft completion timed out. " +
+                                                       "The operation outcome is unknown.")
+                                      .asRuntimeException());
+                return;
             }
         } catch (InterruptedException e) {
-            log.error("waitFinish exception: ", e);
+            Thread.currentThread().interrupt();
+            observer.onError(io.grpc.Status.CANCELLED
+                                  .withDescription("Interrupted while waiting for Raft. " +
+                                                   "The operation outcome is unknown.")
+                                  .withCause(e).asRuntimeException());
+            return;
+        }
+
+        if (this.errorStatus.isEmpty()) {
+            observer.onNext(ok.apply(this.results));
+        } else {
             observer.onNext((V) FeedbackRes.newBuilder()
                                            .setStatus(ResStatus.newBuilder()
                                                                .setCode(ResCode.RES_CODE_FAIL)
-                                                               .setMsg(e.getLocalizedMessage())
-                                                               .build()).build());
+                                                               .setMsg(this.getErrorMsg()))
+                                           .setPartitionFaultResponse(this.getErrorResponse())
+                                           .build());
         }
         observer.onCompleted();
     }
