@@ -449,6 +449,10 @@ the active query capacity to the candidates it receives and reports a capacity
 error when it needs to examine more. It stops consuming candidates when it
 reaches the result limit. Storage backends can buffer candidates in advance.
 
+A labeled lookup with a concrete sort value and target uses an exact edge ID
+in the Memory backend. For example, target IDs `2` and `20` identify separate
+edges, even when their labels and sort values match.
+
 ### Predicate and value compatibility
 
 Version-specific handling retains negated predicates and filtering barriers where

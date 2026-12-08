@@ -31,7 +31,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
@@ -40,11 +42,15 @@ import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.dist.RegisterUtil;
 import org.apache.hugegraph.exception.LimitExceedException;
+import org.apache.hugegraph.id.EdgeId;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.traversal.algorithm.EdgeExistenceTraverser;
+import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Directions;
+import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.unit.FakeObjects;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.T;
@@ -77,6 +83,54 @@ public class EdgeExistenceTraverserTest {
     @Test
     public void testLimitAppliesToMatchingEdgesInRocksDB() throws Exception {
         this.assertLimitAppliesToMatches("rocksdb");
+    }
+
+    @Test
+    public void testLabeledMemoryMatchesExactTargetAndSortValue() throws Exception {
+        HugeConfig config = FakeObjects.newConfig();
+        config.setProperty("store", "edge_label_" + UUID.randomUUID().toString().substring(0, 8));
+        HugeGraph graph = HugeFactory.open(config);
+        try {
+            graph.initBackend();
+            var schema = graph.schema();
+            schema.vertexLabel("node").useCustomizeNumberId().create();
+            schema.propertyKey("ordinal").asInt().create();
+            schema.edgeLabel("link").sourceLabel("node").targetLabel("node").create();
+            Id rankedLabel = schema.edgeLabel("ranked").sourceLabel("node").targetLabel("node")
+                                   .properties("ordinal").multiTimes().sortKeys("ordinal").create()
+                                   .id();
+            Vertex source = graph.addVertex(T.label, "node", T.id, 1L);
+            Vertex target = graph.addVertex(T.label, "node", T.id, 2L);
+            Vertex longerId = graph.addVertex(T.label, "node", T.id, 20L);
+            Edge plain = source.addEdge("link", target);
+            source.addEdge("link", longerId);
+            Edge ranked = source.addEdge("ranked", target, "ordinal", 1);
+            source.addEdge("ranked", target, "ordinal", 10);
+            Edge rankedOther = source.addEdge("ranked", longerId, "ordinal", 1);
+            graph.tx().commit();
+
+            var traverser = new EdgeExistenceTraverser(graph);
+            List<Edge> plainMatches = drain(traverser.queryEdgeExistence(
+                                            SOURCE, TARGET, "link", "", Query.NO_LIMIT));
+            assertEquals(List.of(plain.id()), plainMatches.stream().map(Edge::id).toList());
+            String sort = ((EdgeId) ranked.id()).sortValues();
+            List<Edge> rankedMatches = drain(traverser.queryEdgeExistence(
+                                             SOURCE, TARGET, "ranked", sort, Query.NO_LIMIT));
+            assertEquals(List.of(ranked.id()), rankedMatches.stream().map(Edge::id).toList());
+            assertTrue(drain(traverser.queryEdgeExistence(SOURCE, TARGET, "ranked", sort, 0L))
+                       .isEmpty());
+
+            ConditionQuery bySortValue = new ConditionQuery(HugeType.EDGE);
+            bySortValue.eq(HugeKeys.OWNER_VERTEX, SOURCE);
+            bySortValue.eq(HugeKeys.DIRECTION, Directions.OUT);
+            bySortValue.eq(HugeKeys.LABEL, rankedLabel);
+            bySortValue.eq(HugeKeys.SUB_LABEL, rankedLabel);
+            bySortValue.eq(HugeKeys.SORT_VALUES, sort);
+            assertEquals(Set.of(ranked.id(), rankedOther.id()), drain(graph.edges(bySortValue))
+                        .stream().map(Edge::id).collect(Collectors.toSet()));
+        } finally {
+            graph.close();
+        }
     }
 
     @Test
