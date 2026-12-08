@@ -46,6 +46,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -238,6 +239,9 @@ public class PartitionRecoveryMembershipTest {
 
         assertTrue(manager.hasPartition("graph", GROUP));
         assertTrue(manager.hasPartition("other-graph", GROUP));
+        assertTrue(manager.getPartitions() instanceof ConcurrentMap);
+        assertTrue(manager.getPartitions().get("graph") instanceof ConcurrentMap);
+        assertTrue(manager.getPartitions().get("other-graph") instanceof ConcurrentMap);
         verify(pd, times(1)).getShardGroupDirect(GROUP);
         verify(wrapper, times(1)).put(eq(GROUP), eq(MetadataKeyHelper.getShardGroupKey(GROUP)),
                                     any(byte[].class));

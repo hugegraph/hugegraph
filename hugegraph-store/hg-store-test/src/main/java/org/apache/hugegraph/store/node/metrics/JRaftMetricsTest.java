@@ -20,10 +20,12 @@ package org.apache.hugegraph.store.node.metrics;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
 
+import com.alipay.sofa.jraft.core.NodeMetrics;
 import com.codahale.metrics.Clock;
 import com.codahale.metrics.Meter;
 
@@ -46,7 +48,10 @@ public class JRaftMetricsTest {
         assertNotEquals(meter.getFifteenMinuteRate(), meter.getMeanRate(), 0.0);
 
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        JRaftMetrics.registerMeter(registry, "test-group", "test-meter", meter);
+        NodeMetrics metrics = new NodeMetrics(true);
+        metrics.getMetricRegistry().register("test-meter", meter);
+        JRaftMetrics.init(registry, () -> Map.of("test-group", metrics));
+        assertEquals(1.0, registry.get("jraft.groups").gauge().value(), 0.0);
 
         assertEquals(140.0, registry.get("jraft.test-meter.count")
                                     .tags("group", "test-group", "handle", "data")

@@ -76,7 +76,7 @@ public class PartitionManager extends GlobalMetaStore {
     private final PartitionMetaStoreWrapper wrapper = new PartitionMetaStoreWrapper();
 
     // Record all partition information of this machine, consistent with rocksdb storage.
-    private Map<String, Map<Integer, Partition>> partitions;
+    private volatile Map<String, Map<Integer, Partition>> partitions;
     private HgCmdClient cmdClient;
 
     public PartitionManager(PdProvider pdProvider, HgStoreEngineOptions options) {
@@ -395,13 +395,13 @@ public class PartitionManager extends GlobalMetaStore {
             List<Partition> partListFrPD =
                     pdProvider.getPartitionsByStore(storeMetadata.getStore().getId());
 
-            Map<String, Map<Integer, Partition>> graphPtFrpd = new HashMap<>();
+            // Metric scrapes and routing readers iterate this snapshot without the metadata lock.
+            Map<String, Map<Integer, Partition>> graphPtFrpd = new ConcurrentHashMap<>();
             partListFrPD.forEach(partition -> {
-                if (!graphPtFrpd.containsKey(partition.getGraphName())) {
-                    graphPtFrpd.put(partition.getGraphName(), new HashMap<>());
-                }
+                var graphPartitions = graphPtFrpd.computeIfAbsent(partition.getGraphName(),
+                                                                 graph -> new ConcurrentHashMap<>());
                 if (isLocalPartition(partition)) {
-                    graphPtFrpd.get(partition.getGraphName()).put(partition.getId(), partition);
+                    graphPartitions.put(partition.getId(), partition);
                 }
             });
 

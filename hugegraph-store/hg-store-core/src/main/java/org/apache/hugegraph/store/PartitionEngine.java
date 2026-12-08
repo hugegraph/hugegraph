@@ -124,7 +124,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     private RaftGroupService raftGroupService;
     private TaskManager taskManager;
     private SnapshotHandler snapshotHandler;
-    private Node raftNode;
+    private volatile Node raftNode;
     private volatile boolean started;
     private volatile boolean stateMachineError;
     // FSM callbacks may need the engine monitor while restart waits for them to drain.
