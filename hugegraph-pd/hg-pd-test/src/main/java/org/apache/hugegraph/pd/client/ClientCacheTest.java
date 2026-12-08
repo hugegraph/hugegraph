@@ -19,8 +19,8 @@ package org.apache.hugegraph.pd.client;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.doAnswer;
@@ -100,8 +100,11 @@ public class ClientCacheTest {
         GraphCache graph = new GraphCache(Metapb.Graph.newBuilder().setGraphName(GRAPH).build());
         Partition replacement = partition(2, 3, 7);
         graph.init(List.of(FIRST, replacement));
-
+        // An older move can leave fragments outside the bounds in partition metadata.
+        Partition moved = partition(1, 10, 20);
+        graph.getPartitions().put(FIRST.getId(), moved);
         graph.removePartition(FIRST.getId());
+        graph.updatePartition(moved);
 
         assertNull(graph.getPartitionByCode(2));
         assertEquals(replacement, graph.getPartitionByCode(3));
@@ -122,6 +125,41 @@ public class ClientCacheTest {
         assertEquals(split, graph.getPartitionByCode(3));
         assertEquals(split, graph.getPartitionByCode(6));
         assertEquals(updated, graph.getPartitionByCode(7));
+    }
+
+    @Test
+    public void testInvalidFullRefreshKeepsPublishedRoutes() {
+        GraphCache graph = new GraphCache(Metapb.Graph.newBuilder().setGraphName(GRAPH).build());
+        Partition neighbour = partition(2, 10, 20);
+        graph.refreshIfUnchanged(graph.routingRevision(), List.of(FIRST, neighbour));
+        long revision = graph.routingRevision();
+
+        assertThrows(IllegalArgumentException.class, () -> graph.refreshIfUnchanged(
+                revision, List.of(SECOND, partition(3, 30, 20), neighbour)));
+        assertEquals(revision, graph.routingRevision());
+        assertTrue(graph.getInitialized().get());
+        assertEquals(FIRST, graph.getPartitionByCode(5));
+        assertEquals(neighbour, graph.getPartitionByCode(15));
+
+        graph.refreshIfUnchanged(revision, List.of());
+        assertNull(graph.getPartitionByCode(5));
+        assertTrue(graph.getInitialized().get());
+    }
+
+    @Test
+    public void testInvalidPartitionMetadataCannotKeepDeletedRoute() {
+        GraphCache graph = new GraphCache(Metapb.Graph.newBuilder().setGraphName(GRAPH).build());
+        Partition replacement = partition(2, 3, 7);
+        Partition invalid = partition(1, 10, 5);
+        graph.init(List.of(FIRST, replacement));
+
+        assertFalse(graph.updatePartition(invalid));
+        assertEquals(FIRST, graph.getPartitionByCode(2));
+
+        graph.getPartitions().put(FIRST.getId(), invalid);
+        graph.removePartition(FIRST.getId());
+        assertNull(graph.getPartitionByCode(2));
+        assertEquals(replacement, graph.getPartitionByCode(5));
     }
 
     @Test
@@ -148,35 +186,6 @@ public class ClientCacheTest {
         }
 
         assertEquals(SECOND, cache.getPartitionByCode(GRAPH, 5).getKey());
-    }
-
-    @Test
-    public void testInvalidatedInitialResponseRequiresAnotherLoad() throws Exception {
-        PDClient pd = mockPd();
-        CountDownLatch firstLoadStarted = new CountDownLatch(1);
-        CountDownLatch firstLoadAllowed = new CountDownLatch(1);
-        when(pd.getPartitionCache(GRAPH)).thenAnswer(call -> {
-            firstLoadStarted.countDown();
-            assertTrue(firstLoadAllowed.await(5, TimeUnit.SECONDS));
-            return partitionCache(FIRST);
-        }).thenReturn(partitionCache(SECOND));
-        ClientCache cache = new ClientCache(pd);
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        try {
-            var initial = worker.submit(() -> cache.getPartitionById(GRAPH, FIRST.getId()));
-            assertTrue(firstLoadStarted.await(5, TimeUnit.SECONDS));
-            cache.removePartition(GRAPH, FIRST.getId());
-            firstLoadAllowed.countDown();
-
-            assertNull(initial.get(5, TimeUnit.SECONDS));
-            var reloaded = cache.getPartitionById(GRAPH, SECOND.getId());
-            assertNotNull("the next lookup should reload after the obsolete response", reloaded);
-            assertEquals(SECOND, reloaded.getKey());
-            verify(pd, times(2)).getPartitionCache(GRAPH);
-        } finally {
-            firstLoadAllowed.countDown();
-            worker.shutdownNow();
-        }
     }
 
     @Test

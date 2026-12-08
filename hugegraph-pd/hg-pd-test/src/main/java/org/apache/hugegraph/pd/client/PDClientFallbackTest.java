@@ -18,25 +18,30 @@
 package org.apache.hugegraph.pd.client;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Function;
 import java.util.function.IntFunction;
 
+import org.apache.hugegraph.pd.common.GraphCache;
 import org.apache.hugegraph.pd.common.KVPair;
-import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.PDGrpc;
 import org.apache.hugegraph.pd.grpc.Pdpb;
+import org.junit.After;
 import org.junit.Test;
 
 import io.grpc.CallOptions;
@@ -51,10 +56,21 @@ public class PDClientFallbackTest {
     private static final String GRAPH = "fallback-graph";
     private static final Metapb.Partition FIRST = partition(1, 0, 10);
     private static final Metapb.Partition ADJACENT = partition(2, 10, 20);
+    private static final Metapb.Partition OLD = ADJACENT.toBuilder().setVersion(1).build();
     private static final Metapb.Shard LEADER = Metapb.Shard.newBuilder()
                                                         .setRole(Metapb.ShardRole.Leader)
                                                         .setStoreId(17)
                                                         .build();
+
+    private final ExecutorService workers = Executors.newCachedThreadPool();
+    private final List<Gate> gates = new ArrayList<>();
+
+    @After
+    public void stopWorkers() throws InterruptedException {
+        this.gates.forEach(gate -> gate.open.countDown());
+        this.workers.shutdownNow();
+        assertTrue(this.workers.awaitTermination(5, TimeUnit.SECONDS));
+    }
 
     @Test
     public void testByCodeFallsBackAfterUnavailableFullRefreshAndCachesResult() throws Exception {
@@ -63,109 +79,195 @@ public class PDClientFallbackTest {
         PDClient client = newClient(channel);
 
         assertEquals(FIRST, client.getPartitionByCode(GRAPH, 5).getKey());
-        var result = client.getPartitionByCode(GRAPH, 15);
-        assertEquals(ADJACENT, result.getKey());
-        assertEquals(LEADER, result.getValue());
+        assertAdjacent(client.getPartitionByCode(GRAPH, 15));
         assertEquals(2, channel.fullRefreshes.get());
-
-        assertEquals(ADJACENT, client.getPartitionByCode(GRAPH, 15).getKey());
+        assertAdjacent(client.getPartitionByCode(GRAPH, 15));
         assertEquals(1, channel.fallbackCalls.get());
         assertEquals(2, channel.fullRefreshes.get());
     }
 
     @Test
-    public void testByCodeDoesNotCacheReplyAfterInvalidation() throws Exception {
-        assertStaleFallbackIsNotCached(PDGrpc.getGetPartitionByCodeMethod(),
-                                      client -> client.getPartitionByCode(GRAPH, 15),
-                                      client -> {
-                                          client.invalidPartitionCache(GRAPH, ADJACENT.getId());
-                                          return null;
-                                      });
+    public void testByCodeFallbackAfterDetachedRefreshAndInvalidation() throws Exception {
+        FallbackChannel channel = new FallbackChannel(PDGrpc.getGetPartitionByCodeMethod());
+        Gate refresh = gate();
+        channel.fallback = gate();
+        channel.fullSnapshot = call -> call == 2 ? refresh.deliver(snapshot(OLD)) : snapshot(FIRST);
+        PDClient client = newClient(channel);
+        assertFirst(client);
+
+        var lookup = this.workers.submit(() -> client.getPartitionByCode(GRAPH, 15));
+        await(refresh.entered);
+        replaceGraph(client);
+        refresh.open.countDown();
+        await(channel.fallback.entered);
+        client.invalidPartitionCache(GRAPH, ADJACENT.getId());
+        channel.fallback.open.countDown();
+
+        assertAdjacent(lookup.get(5, TimeUnit.SECONDS));
+        assertNull(client.getCache().getPartitionById(GRAPH, ADJACENT.getId()));
+        assertEquals(3, channel.fullRefreshes.get());
+    }
+
+    @Test
+    public void testByIdFallbackAfterDetachedInitialLoadAndFullInvalidation() throws Exception {
+        FallbackChannel channel = new FallbackChannel(PDGrpc.getGetPartitionByIDMethod());
+        Gate initial = gate();
+        channel.fallback = gate();
+        channel.fullSnapshot = call -> call == 1 ? initial.deliver(snapshot(OLD)) : snapshot(FIRST);
+        PDClient client = newClient(channel);
+
+        var lookup = this.workers.submit(() -> client.getPartitionById(GRAPH, ADJACENT.getId()));
+        await(initial.entered);
+        replaceGraph(client);
+        initial.open.countDown();
+        await(channel.fallback.entered);
+        // Warm the replacement to the same revision so identity still matters for the fallback.
+        replaceGraph(client);
+        channel.fallback.open.countDown();
+
+        assertAdjacent(lookup.get(5, TimeUnit.SECONDS));
+        assertNull(client.getCache().getPartitionById(GRAPH, ADJACENT.getId()));
+        assertEquals(3, channel.fullRefreshes.get());
     }
 
     @Test
     public void testByKeyDoesNotOverwriteNewerPartition() throws Exception {
+        FallbackChannel channel = new FallbackChannel(PDGrpc.getGetPartitionMethod());
+        channel.fallback = gate();
+        PDClient client = newClient(channel);
+        assertFirst(client);
+
+        var lookup = this.workers.submit(() -> client.getPartition(GRAPH, new byte[]{1}, 15));
+        await(channel.fallback.entered);
         Metapb.Partition replacement = ADJACENT.toBuilder().setStartKey(12).build();
-        // The overload takes an explicit code for the local lookup and uses the by-key RPC.
-        assertStaleFallbackIsNotCached(PDGrpc.getGetPartitionMethod(),
-                                      client -> client.getPartition(GRAPH, new byte[]{1}, 15),
-                                      client -> {
-                                          client.updatePartitionCache(replacement, LEADER);
-                                          return replacement;
-                                      });
+        client.updatePartitionCache(replacement, LEADER);
+        channel.fallback.open.countDown();
+
+        assertAdjacent(lookup.get(5, TimeUnit.SECONDS));
+        assertEquals(replacement,
+                     client.getCache().getPartitionById(GRAPH, ADJACENT.getId()).getKey());
     }
 
     @Test
-    public void testByIdDoesNotCacheReplyAfterFullInvalidation() throws Exception {
-        assertStaleFallbackIsNotCached(PDGrpc.getGetPartitionByIDMethod(),
-                                      client -> client.getPartitionById(GRAPH, ADJACENT.getId()),
-                                      client -> {
-                                          client.invalidPartitionCache();
-                                          assertEquals(FIRST, client.getCache()
-                                                                    .getPartitionById(GRAPH,
-                                                                                      FIRST.getId())
-                                                                    .getKey());
-                                          return null;
-                                      });
+    public void testByCodeFallsBackWhenRejectedInitializationCannotReload() throws Exception {
+        FallbackChannel channel = new FallbackChannel(PDGrpc.getGetPartitionByCodeMethod());
+        Gate initial = gate();
+        Pdpb.ResponseHeader error = Pdpb.ResponseHeader.newBuilder()
+                .setError(Pdpb.Error.newBuilder().setType(Pdpb.ErrorType.NOT_FOUND)).build();
+        channel.fullSnapshot = call -> call == 1 ? initial.deliver(snapshot(FIRST)) :
+                Pdpb.CachePartitionResponse.newBuilder().setHeader(error).build();
+        PDClient client = newClient(channel);
+        var load = this.workers.submit(() -> client.getCache().getPartitionById(GRAPH, FIRST.getId()));
+        await(initial.entered);
+        client.updatePartitionCache(OLD, LEADER);
+        initial.open.countDown();
+        assertNull(load.get(5, TimeUnit.SECONDS));
+
+        assertAdjacent(client.getPartitionByCode(GRAPH, 15));
+        var graph = client.getCache().routeRevision(GRAPH).graph();
+        assertFalse(graph.getInitialized().get());
+        assertEquals(OLD, graph.getPartition(ADJACENT.getId()));
+        assertEquals(2, channel.fullRefreshes.get());
+        assertEquals(1, channel.fallbackCalls.get());
     }
 
     @Test
     public void testQueuedIdLookupsShareLoadAfterRejectedInitialization() throws Exception {
         FallbackChannel channel = new FallbackChannel(PDGrpc.getGetPartitionByIDMethod());
-        CountDownLatch firstLoadStarted = new CountDownLatch(1);
-        CountDownLatch releaseFirstLoad = new CountDownLatch(1);
-        CountDownLatch secondLoadStarted = new CountDownLatch(1);
-        CountDownLatch releaseSecondLoad = new CountDownLatch(1);
-        channel.fallbackStarted = new CountDownLatch(1);
-        channel.releaseFallback = new CountDownLatch(1);
-        channel.fullSnapshot = call -> {
-            if (call == 1) {
-                firstLoadStarted.countDown();
-                await(releaseFirstLoad);
-            } else if (call == 2) {
-                secondLoadStarted.countDown();
-                await(releaseSecondLoad);
-            }
-            return Pdpb.CachePartitionResponse.newBuilder().addPartitions(FIRST)
-                                               .addPartitions(ADJACENT).build();
+        Gate first = gate();
+        Gate second = gate();
+        channel.fallback = gate();
+        channel.fullSnapshot = call -> switch (call) {
+            case 1 -> first.deliver(snapshot(FIRST, ADJACENT));
+            case 2 -> second.deliver(snapshot(FIRST, ADJACENT));
+            default -> snapshot(FIRST, ADJACENT);
         };
         PDClient client = newClient(channel);
-        int queuedRequests = 3;
-        CountDownLatch callersStarted = new CountDownLatch(queuedRequests);
-        ExecutorService workers = Executors.newFixedThreadPool(queuedRequests + 1);
-        try {
-            var initial = workers.submit(() -> client.getPartitionById(GRAPH, ADJACENT.getId()));
-            await(firstLoadStarted);
-            List<Future<KVPair<Metapb.Partition, Metapb.Shard>>> queued = new ArrayList<>();
-            for (int i = 0; i < queuedRequests; i++) {
-                queued.add(workers.submit(() -> {
-                    callersStarted.countDown();
-                    return client.getPartitionById(GRAPH, FIRST.getId());
-                }));
+        var initial = this.workers.submit(() -> client.getPartitionById(GRAPH, ADJACENT.getId()));
+        await(first.entered);
+
+        Collection<Thread> callers = new ConcurrentLinkedQueue<>();
+        List<Future<KVPair<Metapb.Partition, Metapb.Shard>>> queued = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            queued.add(this.workers.submit(() -> {
+                callers.add(Thread.currentThread());
+                return client.getPartitionById(GRAPH, FIRST.getId());
+            }));
+        }
+        GraphCache graph = client.getCache().routeRevision(GRAPH).graph();
+        awaitGraphWaiters(callers, graph, 3);
+        client.invalidPartitionCache(GRAPH, ADJACENT.getId());
+        first.open.countDown();
+        await(channel.fallback.entered);
+        await(second.entered);
+
+        channel.fallback.open.countDown();
+        assertAdjacent(initial.get(5, TimeUnit.SECONDS));
+        awaitGraphWaiters(callers, graph, 2);
+        second.open.countDown();
+        for (var lookup : queued) {
+            assertEquals(FIRST, lookup.get(5, TimeUnit.SECONDS).getKey());
+        }
+        assertEquals(2, channel.fullRefreshes.get());
+        assertEquals(1, channel.fallbackCalls.get());
+    }
+
+    private static void awaitGraphWaiters(Collection<Thread> callers, GraphCache graph, int count)
+                                          throws InterruptedException {
+        var threads = ManagementFactory.getThreadMXBean();
+        int monitor = System.identityHashCode(graph);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        do {
+            long waiting = callers.stream().map(thread -> threads.getThreadInfo(thread.getId()))
+                                  .filter(info -> info != null &&
+                                                  info.getThreadState() == Thread.State.BLOCKED &&
+                                                  info.getLockInfo() != null)
+                                  .filter(info -> info.getLockInfo().getIdentityHashCode() == monitor &&
+                                                  info.getLockInfo().getClassName()
+                                                      .equals(GraphCache.class.getName()))
+                                  .count();
+            if (waiting == count) {
+                return;
             }
-            await(callersStarted);
+            Thread.sleep(1);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("expected " + count + " callers blocked on the graph monitor");
+    }
 
-            client.invalidPartitionCache(GRAPH, ADJACENT.getId());
-            releaseFirstLoad.countDown();
-            await(channel.fallbackStarted);
-            await(secondLoadStarted);
+    private static void replaceGraph(PDClient client) {
+        client.invalidPartitionCache();
+        assertFirst(client);
+    }
 
-            // The rejected load's caller finishes its direct lookup while the next load is in flight.
-            channel.releaseFallback.countDown();
-            assertEquals(ADJACENT, initial.get(5, TimeUnit.SECONDS).getKey());
-            releaseSecondLoad.countDown();
+    private static void assertFirst(PDClient client) {
+        assertEquals(FIRST, client.getCache().getPartitionById(GRAPH, FIRST.getId()).getKey());
+    }
 
-            for (var lookup : queued) {
-                assertEquals(FIRST, lookup.get(5, TimeUnit.SECONDS).getKey());
-            }
-            assertEquals("the queued callers should share the next valid load",
-                         2, channel.fullRefreshes.get());
-            assertEquals("only the first caller needs a direct lookup", 1, channel.fallbackCalls.get());
-        } finally {
-            releaseFirstLoad.countDown();
-            releaseSecondLoad.countDown();
-            channel.releaseFallback.countDown();
-            workers.shutdownNow();
+    private static void assertAdjacent(KVPair<Metapb.Partition, Metapb.Shard> result) {
+        assertEquals(ADJACENT, result.getKey());
+        assertEquals(LEADER, result.getValue());
+    }
+
+    private static Pdpb.CachePartitionResponse snapshot(Metapb.Partition... partitions) {
+        return Pdpb.CachePartitionResponse.newBuilder().addAllPartitions(List.of(partitions)).build();
+    }
+
+    private Gate gate() {
+        Gate gate = new Gate(new CountDownLatch(1), new CountDownLatch(1));
+        this.gates.add(gate);
+        return gate;
+    }
+
+    private record Gate(CountDownLatch entered, CountDownLatch open) {
+
+        void pause() {
+            entered.countDown();
+            await(open);
+        }
+
+        <T> T deliver(T response) {
+            pause();
+            return response;
         }
     }
 
@@ -175,34 +277,6 @@ public class PDClientFallbackTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError(e);
-        }
-    }
-
-    private static void assertStaleFallbackIsNotCached(
-            MethodDescriptor<?, Pdpb.GetPartitionResponse> method, Lookup lookup,
-            Function<PDClient, Metapb.Partition> update) throws Exception {
-        FallbackChannel channel = new FallbackChannel(method);
-        channel.fallbackStarted = new CountDownLatch(1);
-        channel.releaseFallback = new CountDownLatch(1);
-        PDClient client = newClient(channel);
-        assertEquals(FIRST, client.getPartitionById(GRAPH, FIRST.getId()).getKey());
-
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        try {
-            var pending = worker.submit(() -> lookup.get(client));
-            assertTrue(channel.fallbackStarted.await(5, TimeUnit.SECONDS));
-            Metapb.Partition expected = update.apply(client);
-            channel.releaseFallback.countDown();
-
-            // The caller still gets the completed RPC response.
-            var result = pending.get(5, TimeUnit.SECONDS);
-            assertEquals(ADJACENT, result.getKey());
-            assertEquals(LEADER, result.getValue());
-            var cached = client.getCache().getPartitionById(GRAPH, ADJACENT.getId());
-            assertEquals(expected, cached == null ? null : cached.getKey());
-        } finally {
-            channel.releaseFallback.countDown();
-            worker.shutdownNow();
         }
     }
 
@@ -219,22 +293,14 @@ public class PDClientFallbackTest {
                                .setStartKey(start).setEndKey(end).build();
     }
 
-    @FunctionalInterface
-    private interface Lookup {
-
-        KVPair<Metapb.Partition, Metapb.Shard> get(PDClient client) throws PDException;
-    }
-
     private static final class FallbackChannel extends Channel {
 
         private final String fallbackMethod;
         private final AtomicInteger fullRefreshes = new AtomicInteger();
         private final AtomicInteger fallbackCalls = new AtomicInteger();
-        private CountDownLatch fallbackStarted;
-        private CountDownLatch releaseFallback;
+        private Gate fallback;
         private boolean failRefresh;
-        private IntFunction<Pdpb.CachePartitionResponse> fullSnapshot =
-                call -> Pdpb.CachePartitionResponse.newBuilder().addPartitions(FIRST).build();
+        private IntFunction<Pdpb.CachePartitionResponse> fullSnapshot = call -> snapshot(FIRST);
 
         private FallbackChannel(MethodDescriptor<?, Pdpb.GetPartitionResponse> fallbackMethod) {
             this.fallbackMethod = fallbackMethod.getFullMethodName();
@@ -294,9 +360,8 @@ public class PDClientFallbackTest {
                     } else {
                         assertEquals(fallbackMethod, name);
                         fallbackCalls.incrementAndGet();
-                        if (fallbackStarted != null) {
-                            fallbackStarted.countDown();
-                            await(releaseFallback);
+                        if (fallback != null) {
+                            fallback.pause();
                         }
                         Metapb.Partition partition = ADJACENT;
                         if (this.request instanceof Pdpb.GetPartitionByIDRequest byId &&

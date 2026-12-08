@@ -82,10 +82,8 @@ public class ClientCache {
                 return null;
             }
             Shard shard = group.getValue();
-            if (shard == null) {
-                return null;
-            }
-            return new KVPair<>(partition, shard);
+            return shard == null || caches.get(graphName) != graph ? null :
+                   new KVPair<>(partition, shard);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -108,33 +106,33 @@ public class ClientCache {
 
     public KVPair<Partition, Shard> getPartitionByCode(String graphName, long code) {
         try {
-            GraphCache graph = initGraph(graphName);
-            Partition partition = graph.getPartitionByCode(code);
-            if (partition == null) {
-                partition = refreshMissingRoute(graph, code);
-            }
-            return partition == null ? null : getPair(partition);
+            initCache();
         } catch (PDException e) {
             throw new RuntimeException(e);
         }
+
+        GraphCache graph = getGraphCache(graphName);
+        Partition partition = graph.getInitialized().get() ? graph.getPartitionByCode(code) : null;
+        if (partition == null) {
+            partition = refreshMissingRoute(graph, code);
+        }
+        KVPair<Partition, Shard> pair = partition == null ? null : getPair(partition);
+        return caches.get(graphName) == graph ? pair : null;
     }
 
     private Partition refreshMissingRoute(GraphCache graph, long code) {
         synchronized (graph) {
-            long revision = graph.routingRevision();
             Partition partition = graph.getPartitionByCode(code);
-            if (partition != null) {
+            if (partition != null && graph.getInitialized().get()) {
                 return partition;
             }
 
             try {
-                CachePartitionResponse response =
-                        client.getPartitionCache(graph.getGraph().getGraphName());
-                graph.refreshIfUnchanged(revision, response.getPartitionsList());
+                initGraph(graph);
             } catch (Exception e) {
                 log.info("refresh partition cache failed", e);
             }
-            return graph.getPartitionByCode(code);
+            return graph.getInitialized().get() ? graph.getPartitionByCode(code) : null;
         }
     }
 
