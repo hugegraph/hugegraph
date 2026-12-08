@@ -66,6 +66,16 @@ public class NodeTxExecutorTest {
 
     @Test
     public void testTransactionKeepsAllWritesWhenNodeIsEvictedDuringRouting() throws Exception {
+        assertReplacementReceivesAllWrites(true);
+    }
+
+    @Test
+    public void testTransactionUsesReplacementOnFirstRetryAfterCommitFailure() throws Exception {
+        assertReplacementReceivesAllWrites(false);
+    }
+
+    private static void assertReplacementReceivesAllWrites(boolean evictWhileStaging)
+                                                           throws Exception {
         String graph = "route-change";
         long nodeId = 17L;
         var constructor = HgStoreNodeManager.class.getDeclaredConstructor();
@@ -73,7 +83,8 @@ public class NodeTxExecutorTest {
         HgStoreNodeManager manager = constructor.newInstance();
         List<List<String>> oldWrites = Collections.synchronizedList(new ArrayList<>());
         List<List<String>> replacementWrites = Collections.synchronizedList(new ArrayList<>());
-        Server oldServer = recordingStore(oldWrites);
+        Server oldServer = recordingStore(oldWrites,
+                                          evictWhileStaging ? Status.OK : Status.UNAVAILABLE);
         try {
             Server replacementServer = recordingStore(replacementWrites);
             try {
@@ -85,7 +96,8 @@ public class NodeTxExecutorTest {
                 manager.setNodeProvider((name, id) -> replacement);
                 AtomicInteger lookups = new AtomicInteger();
                 manager.setNodePartitioner((builder, name, start, end) -> {
-                    if (lookups.incrementAndGet() == 2) {
+                    int lookup = lookups.incrementAndGet();
+                    if (evictWhileStaging && lookup == 2) {
                         // The first write is already buffered when the second starts routing.
                         manager.notifying(graph, HgStoreNotice.of(nodeId, HgNodeStatus.NOT_WORK),
                                           oldNode);
@@ -100,8 +112,10 @@ public class NodeTxExecutorTest {
                 putFixtureValue(session, "second");
                 session.commit();
 
-                assertTrue(oldWrites.isEmpty());
+                assertEquals(evictWhileStaging ? List.of() : List.of(List.of("first", "second")),
+                             oldWrites);
                 assertEquals(List.of(List.of("first", "second")), replacementWrites);
+                assertEquals(4, lookups.get());
             } finally {
                 replacementServer.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
             }

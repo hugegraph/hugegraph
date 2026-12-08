@@ -128,7 +128,13 @@ final class NodeTxExecutor {
                     return true;
                 }
                 this.stageWrites();
-                this.commitSessions(this.sessions.values());
+                try {
+                    this.commitSessions(this.sessions.values());
+                } catch (RuntimeException | Error failure) {
+                    // Keep the queued operations, but discard the failed attempt's sessions.
+                    this.sessions.clear();
+                    throw failure;
+                }
                 return true;
             });
 
