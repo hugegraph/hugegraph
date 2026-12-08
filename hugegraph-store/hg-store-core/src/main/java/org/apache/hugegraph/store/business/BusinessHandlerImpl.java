@@ -1286,58 +1286,54 @@ public class BusinessHandlerImpl implements BusinessHandler {
                                    Function<Integer, Boolean> belongsFunction) {
         log.info("Partition {}-{} cleanPartition begin... {}", partition.getGraphName(),
                  partition.getId(), partition);
-        int counter = 0;
-
-        SessionOperator op = getSession(partition.getGraphName(), partition.getId()).sessionOp();
-        try {
-            ScanIterator cfIterator =
-                    op.scanRaw(keyCreator.getStartKey(partition.getId(), partition.getGraphName()),
-                               keyCreator.getEndKey(partition.getId(), partition.getGraphName()),
-                               0);
-            while (cfIterator.hasNext()) {
-                ScanIterator iterator = cfIterator.next();
-                String table = new String(cfIterator.position());
-                long deleted = 0;
-                long total = 0;
-                while (iterator.hasNext()) {
-                    total += 1;
-                    RocksDBSession.BackendColumn col = iterator.next();
-                    int keyCode = keyCreator.parseKeyCode(col.name);
-                    // if (keyCode < partition.getStartKey() || keyCode >= partition.getEndKey()) {
-                    if (!belongsFunction.apply(keyCode)) {
-                        if (counter == 0) {
-                            op.prepare();
+        String graph = partition.getGraphName();
+        int partId = partition.getId();
+        try (RocksDBSession session = getSession(graph, partId)) {
+            SessionOperator op = session.sessionOp();
+            int pendingDeletes = 0;
+            try {
+                try (ScanIterator tables = op.scanRaw(keyCreator.getStartKey(partId, graph),
+                                                    keyCreator.getEndKey(partId, graph), 0)) {
+                    while (tables.hasNext()) {
+                        try (ScanIterator rows = tables.next()) {
+                            String table = new String(tables.position());
+                            long deleted = 0;
+                            long total = 0;
+                            while (rows.hasNext()) {
+                                total += 1;
+                                RocksDBSession.BackendColumn col = rows.next();
+                                int keyCode = keyCreator.parseKeyCode(col.name);
+                                if (!belongsFunction.apply(keyCode)) {
+                                    if (pendingDeletes == 0) {
+                                        op.prepare();
+                                    }
+                                    pendingDeletes++;
+                                    op.delete(table, col.name);
+                                    if (pendingDeletes > batchSize) {
+                                        op.commit();
+                                        pendingDeletes = 0;
+                                    }
+                                    deleted += 1;
+                                }
+                            }
+                            log.info("partition {}-{}, table:{}, delete keys {}, total:{}",
+                                     graph, partId, table, deleted, total);
                         }
-                        op.delete(table, col.name); // delete old data
-                        if (++counter > batchSize) {
-                            op.commit();
-                            counter = 0;
-                        }
-                        deleted += 1;
                     }
                 }
-                iterator.close();
-                log.info("partition {}-{}, table:{}, delete keys {}, total:{}",
-                         partition.getGraphName(), partition.getId(), table, deleted, total);
-            }
-            cfIterator.close();
-        } catch (Exception e) {
-            log.error("Partition {}-{} cleanPartition exception {}", partition.getGraphName(),
-                      partition.getId(), e);
-            op.rollback();
-            throw e;
-        } finally {
-            if (counter > 0) {
-                try {
+                if (pendingDeletes > 0) {
                     op.commit();
-                } catch (Exception e) {
+                    pendingDeletes = 0;
+                }
+            } catch (Exception e) {
+                log.error("Partition {}-{} cleanPartition exception", graph, partId, e);
+                throw e;
+            } finally {
+                if (pendingDeletes > 0) {
                     op.rollback();
-                    throw e;
                 }
             }
-            op.getDBSession().close();
         }
-        int partId = partition.getId();
         ReentrantLock rangeLock =
                 compactionRangeLock.computeIfAbsent(partId, k -> new ReentrantLock());
         boolean rangeLocked = false;
@@ -1345,7 +1341,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
         try {
             rangeLocked = rangeLock.tryLock(compactionRangeLockWaitMillis, TimeUnit.MILLISECONDS);
             if (rangeLocked) {
-                op.compactRange();
+                compactExistingPartition(partId);
             } else {
                 // The delete pass above already committed, so the cleanup itself succeeded -
                 // only compaction needs to be retried here. Log and move on rather than failing
@@ -1375,10 +1371,9 @@ public class BusinessHandlerImpl implements BusinessHandler {
 
     /**
      * Retries a cleanPartition() compactRange() pass that needs to run again because
-     * compactionRangeLock was still held by a snapshot save. The original op's session was
-     * already closed by the time the range-lock section ran, so each attempt opens a fresh
-     * session rather than reusing it. Gives up and logs once maxCleanPartitionCompactRetries
-     * is exhausted, or if the partition has since been destroyed.
+     * compactionRangeLock was still held by a snapshot save. Each attempt borrows a session after
+     * acquiring the range lock. Gives up once maxCleanPartitionCompactRetries is exhausted or
+     * the partition database is no longer open.
      */
     private void scheduleCleanPartitionCompactRetry(Partition partition, int attempt) {
         String graph = partition.getGraphName();
@@ -1398,14 +1393,10 @@ public class BusinessHandlerImpl implements BusinessHandler {
                 rangeLocked = rangeLock.tryLock(compactionRangeLockWaitMillis,
                                                 TimeUnit.MILLISECONDS);
                 if (rangeLocked) {
-                    SessionOperator retryOp = getSession(graph, partId).sessionOp();
-                    try {
-                        retryOp.compactRange();
+                    if (compactExistingPartition(partId)) {
                         log.info("Partition {}-{} cleanPartition compactRange retry {}/{} " +
                                  "succeeded", graph, partId, attempt,
                                  maxCleanPartitionCompactRetries);
-                    } finally {
-                        retryOp.getDBSession().close();
                     }
                 } else {
                     log.warn("Partition {}-{} cleanPartition compactRange retry {}/{} needs " +
@@ -1439,6 +1430,17 @@ public class BusinessHandlerImpl implements BusinessHandler {
                 }
             }
         }, cleanPartitionCompactRetryDelayMillis, TimeUnit.MILLISECONDS);
+    }
+
+    private boolean compactExistingPartition(int partId) {
+        // A partition can be retired while we wait for the range lock.
+        try (RocksDBSession session = factory.queryGraphDB(getDbName(partId))) {
+            if (session == null) {
+                return false;
+            }
+            session.sessionOp().compactRange();
+            return true;
+        }
     }
 
     @Override
