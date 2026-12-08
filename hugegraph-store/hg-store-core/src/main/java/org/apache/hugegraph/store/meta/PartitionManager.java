@@ -333,10 +333,10 @@ public class PartitionManager extends GlobalMetaStore {
             }
             for (var metaPart : recoverableParts) {
                 var graph = metaPart.getGraphName();
-                partitions.computeIfAbsent(graph, g -> new ConcurrentHashMap<>());
+                var graphPartitions = partitions.computeIfAbsent(graph, g -> new ConcurrentHashMap<>());
                 Partition partition = new Partition(metaPart);
                 partition.setWorkState(Metapb.PartitionState.PState_Normal);
-                partitions.get(graph).put(partition.getId(), partition);
+                graphPartitions.put(partition.getId(), partition);
                 log.info("load partition : {} -{}", partition.getGraphName(), partition.getId());
             }
             normalPartitions.add(partId);
@@ -528,36 +528,31 @@ public class PartitionManager extends GlobalMetaStore {
      * @return
      */
     public Partition findPartition(String graph, Integer partId) {
-        Partition partition = null;
-        if (partitions.containsKey(graph)) {
-            partition = partitions.get(graph).get(partId);
+        Partition partition = this.getPartition(graph, partId);
+        if (partition != null) {
+            return partition;
         }
 
+        partition = pdProvider.getPartitionByID(graph, partId);
         if (partition == null) {
-            partition = pdProvider.getPartitionByID(graph, partId);
-            if (partition != null) {
-                if (isLocalPartition(partition)) {
-
-                    // Belong to the local machine's partition, save partition
-                    Lock writeLock = readWriteLock.writeLock();
-                    writeLock.lock();
-                    try {
-                        savePartition(partition, true);
-                    } finally {
-                        writeLock.unlock();
-                    }
-                } else {
-                    LOG.error("Partition {}-{} does not belong to local store! store id{} \n {}",
-                              graph, partId,
-                              storeMetadata.getStore().getId(), partition.getProtoObj());
-                    return null;
-                }
-            } else {
-                LOG.error("Partition {}-{} is not Found! ", graph, partId);
-                return null;
-            }
+            LOG.error("Partition {}-{} is not Found! ", graph, partId);
+            return null;
         }
-        return partitions.get(graph).get(partId);
+        if (!isLocalPartition(partition)) {
+            LOG.error("Partition {}-{} does not belong to local store! store id{} \n {}",
+                      graph, partId, storeMetadata.getStore().getId(), partition.getProtoObj());
+            return null;
+        }
+
+        // The PD partition belongs to this Store; publish it before returning.
+        Lock writeLock = readWriteLock.writeLock();
+        writeLock.lock();
+        try {
+            savePartition(partition, true);
+            return partition;
+        } finally {
+            writeLock.unlock();
+        }
     }
 
     public int getPartitionIdByCode(String graph, int code) {
@@ -574,8 +569,9 @@ public class PartitionManager extends GlobalMetaStore {
         Lock writeLock = readWriteLock.writeLock();
         writeLock.lock();
         try {
-            if (partitions.containsKey(graph)) {
-                Partition local = partitions.get(graph).get(partId);
+            var graphPartitions = partitions.get(graph);
+            if (graphPartitions != null) {
+                Partition local = graphPartitions.get(partId);
                 if (local != null) {
                     // Update the local key range, ensuring consistency between pd and local
                     // partition information
@@ -653,10 +649,8 @@ public class PartitionManager extends GlobalMetaStore {
             }
         }
 
-        if (!partitions.containsKey(graphName)) {
-            partitions.put(graphName, new ConcurrentHashMap<>());
-        }
-        partitions.get(graphName).put(partition.getId(), partition);
+        partitions.computeIfAbsent(graphName, graph -> new ConcurrentHashMap<>())
+                  .put(partId, partition);
 
         // put(key, partition.getProtoObj().toByteArray());
         wrapper.put(partId, key, partition.getProtoObj().toByteArray());
@@ -721,18 +715,26 @@ public class PartitionManager extends GlobalMetaStore {
 
     public Partition removePartition(String graphName, Integer partId) {
         log.info("partition manager: remove partition : {}-{}", graphName, partId);
-        if (partitions.containsKey(graphName)) {
+        Lock writeLock = this.readWriteLock.writeLock();
+        writeLock.lock();
+        try {
+            // Keep the local metadata delete and the routing update on the same table.
+            var graphPartitions = this.partitions.get(graphName);
+            if (graphPartitions == null) {
+                return null;
+            }
             pdProvider.invalidPartitionCache(graphName, partId);
             removePartitionFromLocalDb(graphName, partId);
-            Partition partition = partitions.get(graphName).remove(partId);
+            Partition partition = graphPartitions.remove(partId);
             log.info("partition manager: remove partition, partition: {}", partition);
-            if (partitions.get(graphName).size() == 0) {
+            if (graphPartitions.isEmpty()) {
                 log.info("remove graph {}", graphName);
                 graphManager.removeGraph(graphName);
             }
             return partition;
+        } finally {
+            writeLock.unlock();
         }
-        return null;
     }
 
     private void removePartitionFromLocalDb(String graphName, Integer partId) {
@@ -787,8 +789,8 @@ public class PartitionManager extends GlobalMetaStore {
     }
 
     public Partition getPartition(String graphName, int partitionId) {
-        return this.partitions.getOrDefault(graphName, new HashMap<>())
-                              .getOrDefault(partitionId, null);
+        var graphPartitions = this.partitions.get(graphName);
+        return graphPartitions == null ? null : graphPartitions.get(partitionId);
     }
 
     public List<Partition> getPartitionList(int partitionId) {
@@ -811,8 +813,9 @@ public class PartitionManager extends GlobalMetaStore {
      */
     public List<Integer> getLeaderPartitionIds(String graph) {
         List<Integer> ids = new ArrayList<>();
-        if (partitions.containsKey(graph)) {
-            partitions.get(graph).forEach((k, v) -> {
+        var graphPartitions = partitions.get(graph);
+        if (graphPartitions != null) {
+            graphPartitions.forEach((k, v) -> {
                 if (!useRaft || v.isLeader()) {
                     ids.add(k);
                 }
@@ -1090,13 +1093,8 @@ public class PartitionManager extends GlobalMetaStore {
     }
 
     public List<Integer> getPartitionIds(String graph) {
-        List<Integer> ids = new ArrayList<>();
-        if (partitions.containsKey(graph)) {
-            partitions.get(graph).forEach((k, v) -> {
-                ids.add(k);
-            });
-        }
-        return ids;
+        var graphPartitions = partitions.get(graph);
+        return graphPartitions == null ? new ArrayList<>() : new ArrayList<>(graphPartitions.keySet());
     }
 
 }

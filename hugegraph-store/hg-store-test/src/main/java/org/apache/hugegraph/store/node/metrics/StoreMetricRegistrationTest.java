@@ -19,18 +19,31 @@ package org.apache.hugegraph.store.node.metrics;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.hugegraph.store.HgStoreEngine;
+import org.apache.hugegraph.store.PartitionEngine;
 import org.apache.hugegraph.store.meta.Partition;
+import org.apache.hugegraph.store.meta.PartitionManager;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.Test;
+import org.springframework.boot.actuate.autoconfigure.metrics.CompositeMeterRegistryAutoConfiguration;
+import org.springframework.boot.actuate.autoconfigure.metrics.MetricsAutoConfiguration;
+import org.springframework.boot.actuate.autoconfigure.metrics.export.prometheus.PrometheusMetricsExportAutoConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import com.alipay.sofa.jraft.core.NodeMetrics;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.composite.CompositeMeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.prometheus.PrometheusMeterRegistry;
 
 public class StoreMetricRegistrationTest {
 
@@ -123,6 +136,61 @@ public class StoreMetricRegistrationTest {
     }
 
     @Test
+    public void testSpringBindsStoreGaugesThroughCompositeRegistry() {
+        HgStoreEngine engine = HgStoreEngine.getInstance();
+        PartitionManager originalManager = engine.getPartitionManager();
+        Map<Integer, PartitionEngine> engines = engine.getPartitionEngines();
+        Map<Integer, PartitionEngine> originalEngines = Map.copyOf(engines);
+        Class<?>[] siblingMetrics = {RocksDBMetrics.class, ProcfsMetrics.class, GRpcExMetrics.class};
+        MeterRegistry[] originalRegistries = new MeterRegistry[siblingMetrics.length];
+        for (int i = 0; i < siblingMetrics.length; i++) {
+            originalRegistries[i] = Whitebox.getInternalState(siblingMetrics[i], "registry");
+        }
+
+        PartitionManager partitions = mock(PartitionManager.class);
+        when(partitions.getPartitions()).thenReturn(Map.of("graph-a", Map.of(1, mock(Partition.class))));
+        PartitionEngine firstGroup = groupEngine(2);
+        try {
+            engine.setPartitionManager(partitions);
+            engines.clear();
+            engines.put(1, firstGroup);
+            new ApplicationContextRunner()
+                    .withConfiguration(AutoConfigurations.of(MetricsAutoConfiguration.class,
+                                                             CompositeMeterRegistryAutoConfiguration.class,
+                                                             PrometheusMetricsExportAutoConfiguration.class))
+                    .withPropertyValues("management.metrics.use-global-registry=false")
+                    .withBean(SimpleMeterRegistry.class, SimpleMeterRegistry::new)
+                    .withUserConfiguration(MetricsConfig.class)
+                    .run(context -> {
+                        MeterRegistry root = context.getBean(MeterRegistry.class);
+                        MeterRegistry exporter = context.getBean(PrometheusMeterRegistry.class);
+                        assertTrue(root instanceof CompositeMeterRegistry);
+                        assertGraphAndGroup(root, "graph-a", "1", 2.0);
+                        assertGraphAndGroup(exporter, "graph-a", "1", 2.0);
+
+                        when(partitions.getPartitions())
+                                .thenReturn(Map.of("graph-a", Map.of(), "graph-b", Map.of(2, mock(Partition.class))));
+                        engines.remove(1);
+                        engines.put(2, groupEngine(6));
+
+                        assertGraphAndGroup(exporter, "graph-b", "2", 6.0);
+                        assertGraphAndGroup(root, "graph-b", "2", 6.0);
+                        for (MeterRegistry registry : new MeterRegistry[]{root, exporter}) {
+                            assertNull(registry.find("hg.partitions").tag("graph", "graph-a").gauge());
+                            assertNull(registry.find("jraft.refreshed.count").tag("group", "1").gauge());
+                        }
+                    });
+        } finally {
+            engine.setPartitionManager(originalManager);
+            engines.clear();
+            engines.putAll(originalEngines);
+            for (int i = 0; i < siblingMetrics.length; i++) {
+                Whitebox.setInternalState(siblingMetrics[i], "registry", originalRegistries[i]);
+            }
+        }
+    }
+
+    @Test
     public void testUnusableRaftSourceLeavesNoPartialSeries() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         try {
@@ -145,8 +213,21 @@ public class StoreMetricRegistrationTest {
         }
     }
 
-    private static double count(SimpleMeterRegistry registry, String group) {
+    private static void assertGraphAndGroup(MeterRegistry registry, String graph, String group, double value) {
+        assertEquals(1.0, registry.get("hg.graphs").gauge().value(), 0.0);
+        assertEquals(1.0, registry.get("jraft.groups").gauge().value(), 0.0);
+        assertEquals(1.0, registry.get("hg.partitions").tag("graph", graph).gauge().value(), 0.0);
+        assertEquals(value, count(registry, group), 0.0);
+    }
+
+    private static double count(MeterRegistry registry, String group) {
         return registry.get("jraft.refreshed.count").tag("group", group).gauge().value();
+    }
+
+    private static PartitionEngine groupEngine(long value) {
+        PartitionEngine engine = mock(PartitionEngine.class);
+        when(engine.getNodeMetrics()).thenReturn(groupMetrics(value));
+        return engine;
     }
 
     private static NodeMetrics groupMetrics(long value) {
