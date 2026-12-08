@@ -24,6 +24,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hugegraph.store.HgStoreEngine;
@@ -40,8 +41,10 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import com.alipay.sofa.jraft.core.NodeMetrics;
 
+import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.composite.CompositeMeterRegistry;
+import io.micrometer.core.instrument.config.MeterFilter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheus.PrometheusMeterRegistry;
 
@@ -208,6 +211,42 @@ public class StoreMetricRegistrationTest {
             groups.set(Map.of("1", groupMetrics(6)));
             assertEquals(1.0, registry.get("jraft.groups").gauge().value(), 0.0);
             assertEquals(6.0, count(registry, "1"), 0.0);
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
+    public void testRaftRegistrationRollsBackAndRetriesTheSameSource() {
+        AtomicBoolean rejectSecond = new AtomicBoolean(true);
+        AtomicBoolean firstRegisteredBeforeFailure = new AtomicBoolean();
+        NodeMetrics source = groupMetrics(2);
+        source.getMetricRegistry().counter("second").inc(6);
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try {
+            registry.config().meterFilter(new MeterFilter() {
+                @Override
+                public Meter.Id map(Meter.Id id) {
+                    if (rejectSecond.get() && "jraft.second.count".equals(id.getName())) {
+                        firstRegisteredBeforeFailure.set(
+                                registry.find("jraft.refreshed.count").tag("group", "1").gauge() != null);
+                        throw new IllegalStateException("injected second gauge registration failure");
+                    }
+                    return id;
+                }
+            });
+            JRaftMetrics.init(registry, () -> Map.of("1", source));
+
+            var groups = registry.get("jraft.groups").gauge();
+            assertTrue(Double.isNaN(groups.value()));
+            assertTrue(firstRegisteredBeforeFailure.get());
+            assertNull(registry.find("jraft.refreshed.count").tag("group", "1").gauge());
+            assertNull(registry.find("jraft.second.count").tag("group", "1").gauge());
+
+            rejectSecond.set(false);
+            assertEquals(1.0, groups.value(), 0.0);
+            assertEquals(2.0, count(registry, "1"), 0.0);
+            assertEquals(6.0, registry.get("jraft.second.count").tag("group", "1").gauge().value(), 0.0);
         } finally {
             registry.close();
         }
