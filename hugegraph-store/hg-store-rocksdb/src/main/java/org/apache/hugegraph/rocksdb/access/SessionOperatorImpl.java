@@ -188,13 +188,18 @@ public class SessionOperatorImpl implements SessionOperator {
                                        Arrays.toString(keyTo), Arrays.toString(keyFrom));
         }
 
+        this.prepare();
+        boolean committed = false;
         try {
-            this.prepare();
             this.getBatch().deleteRange(session.getCF(table), keyFrom, keyTo);
             this.commit();
+            committed = true;
         } catch (RocksDBException e) {
-            this.rollback();
             throw new DBStoreException(e);
+        } finally {
+            if (!committed) {
+                this.rollback();
+            }
         }
     }
 
@@ -436,9 +441,23 @@ public class SessionOperatorImpl implements SessionOperator {
 
     @Override
     public long keyCount(byte[] start, byte[] end, String tableName) {
-        try (ScanIterator iterator = scan(tableName, start, end, ScanIterator.Trait.SCAN_LT_END)) {
-            return iterator.count();
+        ScanIterator iterator = scan(tableName, start, end, ScanIterator.Trait.SCAN_LT_END);
+        long count;
+        try {
+            count = iterator.count();
+        } catch (RuntimeException | Error failure) {
+            try {
+                iterator.close();
+            } catch (RuntimeException | Error closeFailure) {
+                // Exhaustion can close the iterator and retain the same failure for later closes.
+                if (closeFailure != failure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            }
+            throw failure;
         }
+        iterator.close();
+        return count;
     }
 
     @Override
