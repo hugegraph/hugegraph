@@ -172,6 +172,35 @@ public class PDClientFallbackTest {
     }
 
     @Test
+    public void testByCodeMakesOneFullRequestPerLookupDuringRepeatedInvalidation() throws Exception {
+        FallbackChannel channel = new FallbackChannel(PDGrpc.getGetPartitionByCodeMethod());
+        PDClient client = newClient(channel);
+        channel.fullSnapshot = call -> {
+            client.invalidPartitionCache(GRAPH, ADJACENT.getId());
+            return snapshot(ADJACENT);
+        };
+        int count = 32;
+        Gate start = gate();
+        CountDownLatch arrived = new CountDownLatch(count);
+        List<Future<KVPair<Metapb.Partition, Metapb.Shard>>> lookups = new ArrayList<>();
+        for (int caller = 0; caller < count; caller++) {
+            lookups.add(this.workers.submit(() -> {
+                arrived.countDown();
+                await(start.open);
+                return client.getPartitionByCode(GRAPH, 15);
+            }));
+        }
+        await(arrived);
+        start.open.countDown();
+
+        for (var lookup : lookups) {
+            assertAdjacent(lookup.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals(count, channel.fullRefreshes.get());
+        assertEquals(count, channel.fallbackCalls.get());
+    }
+
+    @Test
     public void testQueuedIdLookupsShareLoadAfterRejectedInitialization() throws Exception {
         FallbackChannel channel = new FallbackChannel(PDGrpc.getGetPartitionByIDMethod());
         Gate first = gate();
