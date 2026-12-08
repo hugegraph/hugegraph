@@ -31,9 +31,14 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,13 +49,152 @@ import java.util.function.Function;
 
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgStoreSession;
+import org.apache.hugegraph.store.client.type.HgNodeStatus;
 import org.apache.hugegraph.store.client.type.HgStoreClientException;
+import org.apache.hugegraph.store.grpc.session.BatchReq;
+import org.apache.hugegraph.store.grpc.session.FeedbackRes;
+import org.apache.hugegraph.store.grpc.session.HgStoreSessionGrpc;
 import org.apache.hugegraph.store.term.HgTriple;
 import org.junit.Test;
 
+import io.grpc.Server;
 import io.grpc.Status;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.stub.StreamObserver;
 
 public class NodeTxExecutorTest {
+
+    @Test
+    public void testTransactionKeepsAllWritesWhenNodeIsEvictedDuringRouting() throws Exception {
+        String graph = "route-change";
+        long nodeId = 17L;
+        var constructor = HgStoreNodeManager.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        HgStoreNodeManager manager = constructor.newInstance();
+        List<List<String>> oldWrites = Collections.synchronizedList(new ArrayList<>());
+        List<List<String>> replacementWrites = Collections.synchronizedList(new ArrayList<>());
+        Server oldServer = recordingStore(oldWrites);
+        try {
+            Server replacementServer = recordingStore(replacementWrites);
+            try {
+                HgStoreNode oldNode = manager.getNodeBuilder().setNodeId(nodeId)
+                        .setAddress("127.0.0.1:" + oldServer.getPort()).build();
+                HgStoreNode replacement = manager.getNodeBuilder().setNodeId(nodeId)
+                        .setAddress("127.0.0.1:" + replacementServer.getPort()).build();
+                manager.addNode(graph, oldNode);
+                manager.setNodeProvider((name, id) -> replacement);
+                AtomicInteger lookups = new AtomicInteger();
+                manager.setNodePartitioner((builder, name, start, end) -> {
+                    if (lookups.incrementAndGet() == 2) {
+                        // The first write is already buffered when the second starts routing.
+                        manager.notifying(graph, HgStoreNotice.of(nodeId, HgNodeStatus.NOT_WORK),
+                                          oldNode);
+                    }
+                    builder.setPartitions(Set.of(HgNodePartition.of(nodeId, 0)));
+                    return 0;
+                });
+
+                var session = new NodeTxSessionProxy(graph, manager);
+                session.beginTx();
+                putFixtureValue(session, "first");
+                putFixtureValue(session, "second");
+                session.commit();
+
+                assertTrue(oldWrites.isEmpty());
+                assertEquals(List.of(List.of("first", "second")), replacementWrites);
+            } finally {
+                replacementServer.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            }
+        } finally {
+            oldServer.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void putFixtureValue(HgStoreSession session, String key) {
+        putFixtureValue(session, key, (byte) 1);
+    }
+
+    private static void putFixtureValue(HgStoreSession session, String key, byte ownerValue) {
+        HgOwnerKey owner = HgOwnerKey.of(new byte[]{ownerValue},
+                                         key.getBytes(StandardCharsets.UTF_8));
+        assertTrue(session.put("g+v", owner, new byte[]{1}));
+    }
+
+    private static Server recordingStore(List<List<String>> writes) throws Exception {
+        return recordingStore(writes, Status.OK);
+    }
+
+    private static Server recordingStore(List<List<String>> writes, Status status) throws Exception {
+        return NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1", 0))
+                .addService(new HgStoreSessionGrpc.HgStoreSessionImplBase() {
+                    @Override
+                    public void batch(BatchReq request, StreamObserver<FeedbackRes> response) {
+                        writes.add(request.getWriteReq().getEntryList().stream()
+                                          .map(entry -> entry.getStartKey().getKey().toStringUtf8())
+                                          .toList());
+                        if (status.isOk()) {
+                            response.onNext(FeedbackRes.getDefaultInstance());
+                            response.onCompleted();
+                        } else {
+                            response.onError(status.asRuntimeException());
+                        }
+                    }
+                }).build().start();
+    }
+
+    @Test
+    public void testPartialCommitDoesNotResendAcknowledgedWrites() throws Exception {
+        String graph = "partial-route-failure";
+        var constructor = HgStoreNodeManager.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        HgStoreNodeManager manager = constructor.newInstance();
+        List<List<String>> acknowledged = Collections.synchronizedList(new ArrayList<>());
+        List<List<String>> rejected = Collections.synchronizedList(new ArrayList<>());
+        Server accepting = recordingStore(acknowledged);
+        try {
+            Server rejecting = recordingStore(rejected, Status.UNAVAILABLE);
+            try {
+                HgStoreNode first = manager.getNodeBuilder().setNodeId(1L)
+                        .setAddress("127.0.0.1:" + accepting.getPort()).build();
+                HgStoreNode second = manager.getNodeBuilder().setNodeId(2L)
+                        .setAddress("127.0.0.1:" + rejecting.getPort()).build();
+                manager.setNodeProvider((name, id) -> id == 1L ? first : second);
+                manager.setNodePartitioner((builder, name, start, end) -> {
+                    builder.setPartitions(Set.of(HgNodePartition.of((long) start[0], 0)));
+                    return 0;
+                });
+
+                var session = new NodeTxSessionProxy(graph, manager);
+                session.beginTx();
+                putFixtureValue(session, "first", (byte) 1);
+                putFixtureValue(session, "second", (byte) 2);
+
+                var failure = assertThrows(HgStoreClientException.class, session::commit);
+                assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(failure).getCode());
+                assertEquals(List.of(List.of("first")), acknowledged);
+                assertEquals(List.of(List.of("second")), rejected);
+            } finally {
+                rejecting.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            }
+        } finally {
+            accepting.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void testEmptySessionDoesNotCountAsAcknowledgedWrite() {
+        HgStoreNodeSession empty = mock(HgStoreNodeSession.class);
+        HgStoreSession failing = mock(HgStoreSession.class);
+        when(empty.isTx()).thenReturn(true);
+        when(failing.isTx()).thenReturn(true);
+        when(empty.hasPendingWrites()).thenReturn(false);
+        doThrow(Status.UNAVAILABLE.asRuntimeException()).when(failing).commit();
+        NodeTxExecutor executor = NodeTxExecutor.graphOf("graph", null);
+
+        HgStoreClientException error = assertThrows(HgStoreClientException.class,
+                () -> executor.commitSessions(List.of(empty, failing)));
+        assertEquals(NodeTxExecutor.Failure.RETRYABLE, NodeTxExecutor.classify(error));
+    }
 
     @Test
     public void testRollbackDiscardsQueuedActions() {

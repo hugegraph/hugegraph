@@ -469,6 +469,13 @@ During a rolling upgrade, upgrade applications that use the Store Java client
 before the Store nodes. The updated client returns a write deadline directly
 to its caller.
 
+If the same Store ID resolves to a replacement while the Java client is
+preparing a transaction, the client discards the unsent buffers and resolves
+destinations again for the whole transaction before sending its writes.
+If a batch has been acknowledged and another batch then fails, the client
+reports the failure and stops retrying the transaction. The acknowledged
+writes remain applied.
+
 For a targeted write, a follower returns a partition-leader error with a
 leader hint when one is available. A broadcast reaches all active Store nodes.
 A node with no local leader for the graph applies no broadcast entries.

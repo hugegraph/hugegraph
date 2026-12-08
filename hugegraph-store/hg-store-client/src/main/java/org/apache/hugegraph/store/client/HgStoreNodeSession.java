@@ -40,4 +40,10 @@ public interface HgStoreNodeSession extends HgStoreSession {
      */
     HgStoreNode getStoreNode();
 
+    /**
+     * Whether committing this session may send buffered writes.
+     */
+    default boolean hasPendingWrites() {
+        return true;
+    }
 }

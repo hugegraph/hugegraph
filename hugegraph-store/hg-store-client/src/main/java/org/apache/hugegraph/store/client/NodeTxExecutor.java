@@ -32,6 +32,7 @@ import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collector;
@@ -75,6 +76,7 @@ final class NodeTxExecutor {
             nkv -> nkv.getNodeId(), Collectors.mapping(NodeTkv::getKey, Collectors.toList()));
     private Map<Long, HgStoreSession> sessions = new HashMap<>(TX_SESSIONS_MAP_CAPACITY, 1);
     private boolean isTx;
+    private boolean stagingWrites;
     private List<HgPair<HgTriple<String, HgOwnerKey, Object>,
             Function<NodeTkv, Boolean>>> entries = new LinkedList<>();
 
@@ -125,10 +127,7 @@ final class NodeTxExecutor {
                 if (this.entries.isEmpty()) {
                     return true;
                 }
-                for (HgPair<HgTriple<String, HgOwnerKey, Object>, Function<NodeTkv, Boolean>> e :
-                        this.entries) {
-                    doAction(e.getKey(), e.getValue());
-                }
+                this.stageWrites();
                 this.commitSessions(this.sessions.values());
                 return true;
             });
@@ -139,6 +138,35 @@ final class NodeTxExecutor {
             this.isTx = false;
             this.entries = new LinkedList<>();
             this.sessions = new HashMap<>(TX_SESSIONS_MAP_CAPACITY, 1);
+        }
+    }
+
+    private void stageWrites() {
+        this.stagingWrites = true;
+        try {
+            for (var entry : this.entries) {
+                doAction(entry.getKey(), entry.getValue());
+            }
+        } catch (RuntimeException | Error failure) {
+            // Discard the buffers from this staging attempt before resolving routes again.
+            try {
+                for (HgStoreSession session : this.sessions.values()) {
+                    try {
+                        if (session.isTx()) {
+                            session.rollback();
+                        }
+                    } catch (RuntimeException | Error cleanupFailure) {
+                        if (cleanupFailure != failure) {
+                            failure.addSuppressed(cleanupFailure);
+                        }
+                    }
+                }
+            } finally {
+                this.sessions.clear();
+            }
+            throw failure;
+        } finally {
+            this.stagingWrites = false;
         }
     }
 
@@ -212,10 +240,16 @@ final class NodeTxExecutor {
      */
     void commitSessions(Collection<HgStoreSession> sessions) {
         Queue<Throwable> failures = new ConcurrentLinkedQueue<>();
+        AtomicBoolean wrote = new AtomicBoolean();
         sessions.parallelStream().forEach(e -> {
             if (e.isTx()) {
                 try {
+                    boolean pending = !(e instanceof HgStoreNodeSession session) ||
+                                      session.hasPendingWrites();
                     e.commit();
+                    if (pending) {
+                        wrote.set(true);
+                    }
                 } catch (Throwable t) {
                     failures.add(t);
                 }
@@ -231,7 +265,18 @@ final class NodeTxExecutor {
                 // keep the commit failure as the reported one
             }
         }
-        throw aggregate(failures);
+        HgStoreClientException failure = aggregate(failures);
+        if (wrote.get()) {
+            throw new PartialCommitException(failure);
+        }
+        throw failure;
+    }
+
+    private static final class PartialCommitException extends HgStoreClientException {
+
+        private PartialCommitException(HgStoreClientException cause) {
+            super("A Store batch succeeded before another batch failed", cause);
+        }
     }
 
     static HgStoreClientException aggregate(Collection<Throwable> failures) {
@@ -289,6 +334,10 @@ final class NodeTxExecutor {
         HgStoreSession res = this.sessions.get(node.getNodeId());
         if (res instanceof HgStoreNodeSession session &&
             session.getStoreNode() != node) {
+            if (this.stagingWrites) {
+                throw HgStoreClientException.of(
+                        "Store node " + node.getNodeId() + " changed while staging writes");
+            }
             // A retry can receive the same node ID backed by a new Store process.
             this.sessions.remove(node.getNodeId());
             res = null;
@@ -482,7 +531,8 @@ final class NodeTxExecutor {
 
     /**
      * How a failed attempt is treated by {@link #retryingInvoke}: FATAL is never retried (the
-     * caller's thread was interrupted, or the call was cancelled), DEADLINE is retried exactly
+     * caller's thread was interrupted, the call was cancelled, or a batch already succeeded),
+     * DEADLINE is retried exactly
      * once on read paths (the partition leader may have moved after the failed RPC invalidated the
      * partition cache; a second deadline, with or without other failures in between, would
      * only wait the full deadline again on the same stalled store, so a call blocks on at
@@ -504,7 +554,7 @@ final class NodeTxExecutor {
         Failure worst = Failure.RETRYABLE;
         Throwable c = t;
         while (c != null && seen.add(c)) {
-            if (c instanceof InterruptedException) {
+            if (c instanceof InterruptedException || c instanceof PartialCommitException) {
                 return Failure.FATAL;
             }
             if (c instanceof StatusRuntimeException failure) {
