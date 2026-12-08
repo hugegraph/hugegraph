@@ -49,6 +49,7 @@ import java.util.function.Function;
 
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgStoreSession;
+import org.apache.hugegraph.store.client.grpc.AbstractGrpcClient;
 import org.apache.hugegraph.store.client.type.HgNodeStatus;
 import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.grpc.session.BatchReq;
@@ -89,9 +90,9 @@ public class NodeTxExecutorTest {
             Server replacementServer = recordingStore(replacementWrites);
             try {
                 HgStoreNode oldNode = manager.getNodeBuilder().setNodeId(nodeId)
-                        .setAddress("127.0.0.1:" + oldServer.getPort()).build();
+                        .setAddress(addressOf(oldServer)).build();
                 HgStoreNode replacement = manager.getNodeBuilder().setNodeId(nodeId)
-                        .setAddress("127.0.0.1:" + replacementServer.getPort()).build();
+                        .setAddress(addressOf(replacementServer)).build();
                 manager.addNode(graph, oldNode);
                 manager.setNodeProvider((name, id) -> replacement);
                 AtomicInteger lookups = new AtomicInteger();
@@ -117,10 +118,22 @@ public class NodeTxExecutorTest {
                 assertEquals(List.of(List.of("first", "second")), replacementWrites);
                 assertEquals(4, lookups.get());
             } finally {
-                replacementServer.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+                stopStore(replacementServer);
             }
         } finally {
-            oldServer.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            stopStore(oldServer);
+        }
+    }
+
+    private static String addressOf(Server store) {
+        return "127.0.0.1:" + store.getPort();
+    }
+
+    private static void stopStore(Server store) throws InterruptedException {
+        try {
+            AbstractGrpcClient.closeChannel(addressOf(store));
+        } finally {
+            store.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
         }
     }
 
@@ -169,9 +182,9 @@ public class NodeTxExecutorTest {
             Server rejecting = recordingStore(rejected, Status.UNAVAILABLE);
             try {
                 HgStoreNode first = manager.getNodeBuilder().setNodeId(1L)
-                        .setAddress("127.0.0.1:" + accepting.getPort()).build();
+                        .setAddress(addressOf(accepting)).build();
                 HgStoreNode second = manager.getNodeBuilder().setNodeId(2L)
-                        .setAddress("127.0.0.1:" + rejecting.getPort()).build();
+                        .setAddress(addressOf(rejecting)).build();
                 manager.setNodeProvider((name, id) -> id == 1L ? first : second);
                 manager.setNodePartitioner((builder, name, start, end) -> {
                     builder.setPartitions(Set.of(HgNodePartition.of((long) start[0], 0)));
@@ -188,10 +201,10 @@ public class NodeTxExecutorTest {
                 assertEquals(List.of(List.of("first")), acknowledged);
                 assertEquals(List.of(List.of("second")), rejected);
             } finally {
-                rejecting.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+                stopStore(rejecting);
             }
         } finally {
-            accepting.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            stopStore(accepting);
         }
     }
 
