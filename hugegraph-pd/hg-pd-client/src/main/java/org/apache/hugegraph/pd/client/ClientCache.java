@@ -21,8 +21,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.ReentrantReadWriteLock.ReadLock;
-import java.util.concurrent.locks.ReentrantReadWriteLock.WriteLock;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -40,7 +38,6 @@ import org.apache.hugegraph.pd.grpc.Metapb.ShardGroup;
 import org.apache.hugegraph.pd.grpc.Pdpb.CachePartitionResponse;
 import org.apache.hugegraph.pd.grpc.Pdpb.CacheResponse;
 
-import com.google.common.collect.RangeMap;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -59,7 +56,7 @@ public class ClientCache {
         client = pdClient;
     }
 
-    private GraphCache getGraphCache(String graphName) { 
+    private GraphCache getGraphCache(String graphName) {
         GraphCache graph;
         if ((graph = caches.get(graphName)) == null) {
             synchronized (caches) {
@@ -95,10 +92,10 @@ public class ClientCache {
         }
     }
 
-    private KVPair<Partition, Shard> getPair(int partId, GraphCache graph) {
-        Partition p = graph.getPartition(partId);
+    private KVPair<Partition, Shard> getPair(Partition p) {
+        int partId = p.getId();
         KVPair<ShardGroup, Shard> pair = groups.get(partId);
-        if (p != null && pair != null) {
+        if (pair != null) {
             Shard s = pair.getValue();
             if (s == null) {
                 pair.setValue(getLeader(partId));
@@ -113,43 +110,32 @@ public class ClientCache {
     public KVPair<Partition, Shard> getPartitionByCode(String graphName, long code) {
         try {
             GraphCache graph = initGraph(graphName);
-            RangeMap<Long, Integer> range = graph.getRange();
-            Integer pId = range.get(code);
-            if (pId != null) {
-                return getPair(pId, graph);
-            } else {
-                ReadLock readLock = graph.getLock().readLock();
-                try {
-                    readLock.lock();
-                    pId = range.get(code);
-                } catch (Exception e) {
-                    log.info("get range with error:", e);
-                } finally {
-                    readLock.unlock();
-                }
-                if (pId == null) {
-                    WriteLock writeLock = graph.getLock().writeLock();
-                    try {
-                        writeLock.lock();
-                        if ((pId = range.get(code)) == null) {
-                            graph.reset();
-                            initGraph(graph);
-                            pId = range.get(code);
-                        }
-                    } catch (Exception e) {
-                        log.info("reset with error:", e);
-                    } finally {
-                        writeLock.unlock();
-                    }
-
-                }
-                if (pId != null) {
-                    return getPair(pId, graph);
-                }
+            Partition partition = graph.getPartitionByCode(code);
+            if (partition == null) {
+                partition = refreshMissingRoute(graph, code);
             }
-            return null;
+            return partition == null ? null : getPair(partition);
         } catch (PDException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    private Partition refreshMissingRoute(GraphCache graph, long code) {
+        synchronized (graph) {
+            long revision = graph.routingRevision();
+            Partition partition = graph.getPartitionByCode(code);
+            if (partition != null) {
+                return partition;
+            }
+
+            try {
+                CachePartitionResponse response =
+                        client.getPartitionCache(graph.getGraph().getGraphName());
+                graph.refreshIfUnchanged(revision, response.getPartitionsList());
+            } catch (Exception e) {
+                log.info("refresh partition cache failed", e);
+            }
+            return graph.getPartitionByCode(code);
         }
     }
 
@@ -168,10 +154,11 @@ public class ClientCache {
     }
 
     private void initGraph(GraphCache graph) throws PDException {
+        long revision = graph.routingRevision();
         CachePartitionResponse pc = client.getPartitionCache(graph.getGraph().getGraphName());
         List<Partition> ps = pc.getPartitionsList();
         if (!CollectionUtils.isEmpty(ps)) {
-            graph.init(ps);
+            graph.refreshIfUnchanged(revision, ps);
         }
     }
 

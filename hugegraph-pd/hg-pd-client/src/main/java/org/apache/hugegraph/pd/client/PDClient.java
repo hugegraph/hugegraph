@@ -850,9 +850,7 @@ public class PDClient {
      * Delete the partitioned cache
      */
     public void invalidPartitionCache(String graphName, int partitionId) {
-        if (null != cache.getPartitionById(graphName, partitionId)) {
-            cache.removePartition(graphName, partitionId);
-        }
+        cache.removePartition(graphName, partitionId);
     }
 
     /**
