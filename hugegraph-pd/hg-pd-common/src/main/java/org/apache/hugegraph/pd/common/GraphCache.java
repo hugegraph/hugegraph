@@ -106,6 +106,18 @@ public class GraphCache {
         }
     }
 
+    public void updatePartitionIfUnchanged(long revision, Partition partition) {
+        WriteLock writeLock = lock.writeLock();
+        writeLock.lock();
+        try {
+            if (routingRevision == revision) {
+                updatePartition(partition);
+            }
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
     public Partition getPartition(Integer id) {
         return partitions.get(id);
     }

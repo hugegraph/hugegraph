@@ -27,6 +27,7 @@ import lombok.extern.slf4j.Slf4j;
         BlockingUnaryCallTest.class,
         ClientCacheTest.class,
         KvClientLockTest.class,
+        PDClientFallbackTest.class,
         PDClientLeaderTest.class,
         PDClientWatchDispatchTest.class,
         PDConnectionManagerTest.class,

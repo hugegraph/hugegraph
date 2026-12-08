@@ -191,6 +191,21 @@ public class ClientCache {
         return getPartitionByCode(graphName, code);
     }
 
+    RouteRevision routeRevision(String graphName) {
+        GraphCache graph = getGraphCache(graphName);
+        return new RouteRevision(graph, graph.routingRevision());
+    }
+
+    void updateIfUnchanged(String graphName, RouteRevision revision, Partition partition) {
+        // A full invalidation may replace this graph with one at the same revision.
+        if (caches.get(graphName) == revision.graph()) {
+            revision.graph().updatePartitionIfUnchanged(revision.revision(), partition);
+        }
+    }
+
+    record RouteRevision(GraphCache graph, long revision) {
+    }
+
     public boolean update(String graphName, int partId, Partition partition) {
         GraphCache graph = getGraphCache(graphName);
         return graph.updatePartition(partition);
