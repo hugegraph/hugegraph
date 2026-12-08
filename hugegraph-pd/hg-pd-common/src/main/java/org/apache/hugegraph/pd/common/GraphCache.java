@@ -111,7 +111,8 @@ public class GraphCache {
         WriteLock writeLock = lock.writeLock();
         writeLock.lock();
         try {
-            if (routingRevision == revision) {
+            // Publishing a direct fallback before initialization would invalidate the next load.
+            if (initialized.get() && routingRevision == revision) {
                 updatePartition(partition);
             }
         } finally {
