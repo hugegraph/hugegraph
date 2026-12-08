@@ -38,7 +38,8 @@ public interface SessionOperator {
     ScanIterator scan(String tableName, byte[] keyFrom, byte[] keyTo, int scanType);
 
     /**
-     * Scan all data in the specified cf range
+     * Scan all data in the specified column family range. Close each row iterator before
+     * closing the outer iterator, which owns the shared snapshot.
      */
     ScanIterator scanRaw(byte[] keyFrom, byte[] keyTo, long startSeqNum);
 

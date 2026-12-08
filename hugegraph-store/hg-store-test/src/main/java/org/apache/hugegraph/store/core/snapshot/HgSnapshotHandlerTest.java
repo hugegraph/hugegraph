@@ -491,17 +491,20 @@ public class HgSnapshotHandlerTest extends StoreEngineTestBase {
         try (RocksDBSession session = handler.getSession(partition.getId())) {
             long snapshots = session.getDB().getLongProperty("rocksdb.num-snapshots");
             int references = session.getRefCount();
+            int iterators = session.getIteratorMap().size();
             InvocationTargetException thrown = assertThrows(InvocationTargetException.class,
                     () -> runPartitionCleanup(handler, partition, failAfterFirstDelete));
             assertEquals(failure, thrown.getCause());
             assertEquals(snapshots, session.getDB().getLongProperty("rocksdb.num-snapshots"));
             assertEquals(references, session.getRefCount());
+            assertEquals(iterators, session.getIteratorMap().size());
             assertArrayEquals(value, session.sessionOp().get(table, firstRow));
 
             Function<Integer, Boolean> keepSecond = code -> code == 2;
             runPartitionCleanup(handler, partition, keepSecond);
             assertEquals(snapshots, session.getDB().getLongProperty("rocksdb.num-snapshots"));
             assertEquals(references, session.getRefCount());
+            assertEquals(iterators, session.getIteratorMap().size());
             assertNull(session.sessionOp().get(table, firstRow));
             assertNull(session.sessionOp().get(table, lastRow));
             assertArrayEquals(value, session.sessionOp().get(table, secondRow));

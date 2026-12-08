@@ -162,20 +162,20 @@ public class PartitionAPI {
         InnerKeyCreator innerKeyCreator = new InnerKeyCreator(handler);
         storeEngine.getPartitionEngine(id).getPartitions().forEach((graph, partition) -> {
             log.info("{}----------------------------", graph);
-            ScanIterator cfIterator = handler.scanRaw(graph, partition.getId(), 0);
-            while (cfIterator.hasNext()) {
-                try (ScanIterator iterator = cfIterator.next()) {
-                    byte[] cfName = cfIterator.position();
-                    log.info("\t{}", new String(cfName));
-                    while (iterator.hasNext()) {
-                        RocksDBSession.BackendColumn col = iterator.next();
-                        int keyCode = innerKeyCreator.parseKeyCode(col.name);
-                        log.info("\t\t{} --key={}, code={} ", new String(col.name),
-                                 Bytes.toHex(col.name), keyCode);
+            try (ScanIterator cfIterator = handler.scanRaw(graph, partition.getId(), 0)) {
+                while (cfIterator.hasNext()) {
+                    try (ScanIterator iterator = cfIterator.next()) {
+                        byte[] cfName = cfIterator.position();
+                        log.info("\t{}", new String(cfName));
+                        while (iterator.hasNext()) {
+                            RocksDBSession.BackendColumn col = iterator.next();
+                            int keyCode = innerKeyCreator.parseKeyCode(col.name);
+                            log.info("\t\t{} --key={}, code={} ", new String(col.name),
+                                     Bytes.toHex(col.name), keyCode);
+                        }
                     }
                 }
             }
-            cfIterator.close();
         });
         return okMap("ok", null);
     }

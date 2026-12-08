@@ -334,12 +334,13 @@ public class SessionOperatorImpl implements SessionOperator {
      */
     @Override
     public ScanIterator scanRaw(byte[] keyFrom, byte[] keyTo, long startSeqNum) {
-        int kNumInternalBytes = 8;      //internal key added 8-byte suffix
         Snapshot snapshot = rocksdb().getSnapshot();
+        RocksDBSession.RefCounter reference = session.getRefCounter();
         Iterator<String> cfIterator = session.getTables().keySet().iterator();
 
         return new ScanIterator() {
             String cfName = null;
+            private boolean closed;
 
             @Override
             public boolean hasNext() {
@@ -381,7 +382,15 @@ public class SessionOperatorImpl implements SessionOperator {
 
             @Override
             public void close() {
-                rocksdb().releaseSnapshot(snapshot);
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                try {
+                    rocksdb().releaseSnapshot(snapshot);
+                } finally {
+                    reference.release();
+                }
             }
 
             public byte[] position() {
