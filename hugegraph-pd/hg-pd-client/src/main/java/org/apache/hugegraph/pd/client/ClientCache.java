@@ -23,7 +23,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
-import org.apache.commons.collections4.CollectionUtils;
 
 import org.apache.hugegraph.pd.common.GraphCache;
 import org.apache.hugegraph.pd.common.KVPair;
@@ -146,7 +145,6 @@ public class ClientCache {
             synchronized (graph) {
                 if (!graph.getInitialized().get()) {
                     initGraph(graph);
-                    graph.getInitialized().set(true);
                 }
             }
         }
@@ -156,10 +154,7 @@ public class ClientCache {
     private void initGraph(GraphCache graph) throws PDException {
         long revision = graph.routingRevision();
         CachePartitionResponse pc = client.getPartitionCache(graph.getGraph().getGraphName());
-        List<Partition> ps = pc.getPartitionsList();
-        if (!CollectionUtils.isEmpty(ps)) {
-            graph.refreshIfUnchanged(revision, ps);
-        }
+        graph.refreshIfUnchanged(revision, pc.getPartitionsList());
     }
 
     private void initCache() throws PDException {

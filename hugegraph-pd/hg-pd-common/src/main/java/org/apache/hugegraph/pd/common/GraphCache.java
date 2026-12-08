@@ -100,6 +100,7 @@ public class GraphCache {
             if (routingRevision == revision) {
                 range.clear();
                 init(refreshedPartitions);
+                initialized.set(true);
             }
         } finally {
             writeLock.unlock();

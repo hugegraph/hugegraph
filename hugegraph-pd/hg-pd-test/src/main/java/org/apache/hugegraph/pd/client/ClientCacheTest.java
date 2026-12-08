@@ -19,6 +19,7 @@ package org.apache.hugegraph.pd.client;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -147,6 +148,35 @@ public class ClientCacheTest {
         }
 
         assertEquals(SECOND, cache.getPartitionByCode(GRAPH, 5).getKey());
+    }
+
+    @Test
+    public void testInvalidatedInitialResponseRequiresAnotherLoad() throws Exception {
+        PDClient pd = mockPd();
+        CountDownLatch firstLoadStarted = new CountDownLatch(1);
+        CountDownLatch firstLoadAllowed = new CountDownLatch(1);
+        when(pd.getPartitionCache(GRAPH)).thenAnswer(call -> {
+            firstLoadStarted.countDown();
+            assertTrue(firstLoadAllowed.await(5, TimeUnit.SECONDS));
+            return partitionCache(FIRST);
+        }).thenReturn(partitionCache(SECOND));
+        ClientCache cache = new ClientCache(pd);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            var initial = worker.submit(() -> cache.getPartitionById(GRAPH, FIRST.getId()));
+            assertTrue(firstLoadStarted.await(5, TimeUnit.SECONDS));
+            cache.removePartition(GRAPH, FIRST.getId());
+            firstLoadAllowed.countDown();
+
+            assertNull(initial.get(5, TimeUnit.SECONDS));
+            var reloaded = cache.getPartitionById(GRAPH, SECOND.getId());
+            assertNotNull("the next lookup should reload after the obsolete response", reloaded);
+            assertEquals(SECOND, reloaded.getKey());
+            verify(pd, times(2)).getPartitionCache(GRAPH);
+        } finally {
+            firstLoadAllowed.countDown();
+            worker.shutdownNow();
+        }
     }
 
     @Test
