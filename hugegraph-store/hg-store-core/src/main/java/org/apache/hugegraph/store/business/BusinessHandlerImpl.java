@@ -1951,8 +1951,8 @@ public class BusinessHandlerImpl implements BusinessHandler {
                                                                                     HgStoreException {
 
             try {
-                this.op.deleteRange(table, keyCreator.getStartKey(this.partId, graph, start),
-                                    keyCreator.getEndKey(this.partId, graph, end));
+                this.op.stageDeleteRange(table, keyCreator.getStartKey(this.partId, graph, start),
+                                         keyCreator.getEndKey(this.partId, graph, end));
             } catch (DBStoreException e) {
                 throw new HgStoreException(HgStoreException.EC_RKDB_DODELRANGE_FAIL, e.toString());
             }

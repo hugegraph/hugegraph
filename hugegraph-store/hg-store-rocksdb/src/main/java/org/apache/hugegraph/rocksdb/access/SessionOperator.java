@@ -60,6 +60,14 @@ public interface SessionOperator {
 
     void deletePrefix(String table, byte[] key) throws DBStoreException;
 
+    /**
+     * Add a half-open range deletion to the caller's current write batch.
+     */
+    default void stageDeleteRange(String table, byte[] keyFrom, byte[] keyTo)
+                                  throws DBStoreException {
+        throw new UnsupportedOperationException("Batched range deletion is not supported");
+    }
+
     void deleteRange(String table, byte[] keyFrom, byte[] keyTo) throws DBStoreException;
 
     /**

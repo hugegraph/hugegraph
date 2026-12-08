@@ -179,27 +179,41 @@ public class SessionOperatorImpl implements SessionOperator {
     }
 
     @Override
+    public void stageDeleteRange(String table, byte[] keyFrom, byte[] keyTo) throws DBStoreException {
+        validateRange(keyFrom, keyTo);
+        addRangeDeletion(table, keyFrom, keyTo);
+    }
+
+    @Override
     public void deleteRange(String table, byte[] keyFrom, byte[] keyTo) throws DBStoreException {
-        Asserts.isTrue(keyFrom != null, "KeyFrom is null");
-        Asserts.isTrue(keyTo != null, "KeyTo is null");
-
-        if (Bytes.compare(keyTo, keyFrom) < 0) {
-            throw new DBStoreException("[end key: %s ] is lower than [start key: %s]",
-                                       Arrays.toString(keyTo), Arrays.toString(keyFrom));
-        }
-
+        validateRange(keyFrom, keyTo);
         this.prepare();
         boolean committed = false;
         try {
-            this.getBatch().deleteRange(session.getCF(table), keyFrom, keyTo);
+            addRangeDeletion(table, keyFrom, keyTo);
             this.commit();
             committed = true;
-        } catch (RocksDBException e) {
-            throw new DBStoreException(e);
         } finally {
             if (!committed) {
                 this.rollback();
             }
+        }
+    }
+
+    private void addRangeDeletion(String table, byte[] keyFrom, byte[] keyTo) {
+        try {
+            this.getBatch().deleteRange(session.getCF(table), keyFrom, keyTo);
+        } catch (RocksDBException e) {
+            throw new DBStoreException(e);
+        }
+    }
+
+    private static void validateRange(byte[] keyFrom, byte[] keyTo) {
+        Asserts.isTrue(keyFrom != null, "KeyFrom is null");
+        Asserts.isTrue(keyTo != null, "KeyTo is null");
+        if (Bytes.compare(keyTo, keyFrom) < 0) {
+            throw new DBStoreException("[end key: %s ] is lower than [start key: %s]",
+                                       Arrays.toString(keyTo), Arrays.toString(keyFrom));
         }
     }
 
