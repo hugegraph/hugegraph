@@ -23,6 +23,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -248,6 +253,21 @@ public class SessionOperatorTest extends BaseRocksDbTest {
         assertEquals(2L, this.session.sessionOp().keyCount(b("p"), b("q"), TABLE));
         assertEquals(1, this.session.getRefCount());
         assertTrue(this.session.getIteratorMap().isEmpty());
+    }
+
+    @Test
+    public void testKeyCountClosesIteratorOnFailure() {
+        ScanIterator iterator = mock(ScanIterator.class);
+        SessionOperator op = spy(this.session.sessionOp());
+        byte[] start = b("p");
+        byte[] end = b("q");
+        doReturn(iterator).when(op).scan(TABLE, start, end, ScanIterator.Trait.SCAN_LT_END);
+        var failure = new IllegalStateException("count failed");
+        when(iterator.count()).thenThrow(failure);
+
+        assertEquals(failure, assertThrows(IllegalStateException.class,
+                                          () -> op.keyCount(start, end, TABLE)));
+        verify(iterator).close();
     }
 
     @Test

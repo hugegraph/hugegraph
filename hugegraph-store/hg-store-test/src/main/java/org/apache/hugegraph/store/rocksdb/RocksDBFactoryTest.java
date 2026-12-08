@@ -29,7 +29,10 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
 
 import org.apache.hugegraph.rocksdb.access.RocksDBFactory;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
@@ -64,10 +67,13 @@ public class RocksDBFactoryTest extends BaseRocksDbTest {
         RocksDB db;
         try {
             ScanIterator tables;
-            try (RocksDBSession borrowed = factory.createGraphDB(
-                    temporaryFolder.getRoot().getPath(), name)) {
+            Lock shutdownBlock;
+            RocksDBSession borrowed = factory.createGraphDB(temporaryFolder.getRoot().getPath(),
+                                                             name);
+            try (borrowed) {
                 directory = Path.of(borrowed.getDbPath());
                 db = borrowed.getDB();
+                shutdownBlock = borrowed.getCfHandleReadLock();
                 db.put(key, value);
 
                 factory.destroyGraphDB(name);
@@ -89,10 +95,11 @@ public class RocksDBFactoryTest extends BaseRocksDbTest {
                     RocksDBSession.BackendColumn row = rows.next();
                     assertArrayEquals(value, row.value);
                 }
+                assertReaperWaitsForNativeClose(tables, shutdownBlock, reap, factory, directory);
             }
             tables.close();
 
-            reap.invoke(factory);
+            assertEquals(0, borrowed.getRefCount());
             assertFalse(db.isOwningHandle());
             assertFalse(Files.exists(directory));
             assertFalse(factory.findPathInRemovedList(directory.toString()));
@@ -100,6 +107,41 @@ public class RocksDBFactoryTest extends BaseRocksDbTest {
             scheduler.shutdownNow();
             factory.releaseAllGraphDB();
         }
+    }
+
+    private static void assertReaperWaitsForNativeClose(ScanIterator tables, Lock shutdownBlock,
+                                                        Method reap, RocksDBFactory factory,
+                                                        Path directory) throws Exception {
+        FutureTask<Void> closeTask = new FutureTask<>(tables::close, null);
+        FutureTask<Void> duplicateCloseTask = new FutureTask<>(tables::close, null);
+        FutureTask<Object> reapTask = new FutureTask<>(() -> reap.invoke(factory));
+        Thread closer = new Thread(closeTask, "close-last-rocksdb-reference");
+        Thread duplicateCloser = new Thread(duplicateCloseTask, "close-same-raw-scan");
+        Thread reaper = new Thread(reapTask, "reap-retired-rocksdb");
+        shutdownBlock.lock();
+        try {
+            closer.start();
+            awaitParked(closer, closeTask);
+            duplicateCloser.start();
+            reaper.start();
+            awaitParked(reaper, reapTask);
+            assertTrue("the native close is still waiting for the write lock",
+                       Files.isDirectory(directory));
+        } finally {
+            shutdownBlock.unlock();
+        }
+        closeTask.get(5, TimeUnit.SECONDS);
+        duplicateCloseTask.get(5, TimeUnit.SECONDS);
+        reapTask.get(5, TimeUnit.SECONDS);
+    }
+
+    private static void awaitParked(Thread worker, FutureTask<?> task) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (worker.getState() != Thread.State.WAITING && !task.isDone() &&
+               System.nanoTime() < deadline) {
+            Thread.sleep(1);
+        }
+        assertEquals(Thread.State.WAITING, worker.getState());
     }
 
     @Test

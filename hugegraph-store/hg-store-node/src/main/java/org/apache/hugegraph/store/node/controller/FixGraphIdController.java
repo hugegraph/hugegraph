@@ -94,13 +94,14 @@ public class FixGraphIdController {
     @GetMapping(value = "/next_id/{partition_id}", produces = "application/json")
     public String getNextId(@PathVariable(value = "partition_id") int pid) throws IOException {
         var handler = (BusinessHandlerImpl) nodeService.getStoreEngine().getBusinessHandler();
-        var op = handler.getSession(pid).sessionOp();
-        var next = op.get(GraphIdManager.DEFAULT_CF_NAME,
-                          MetadataKeyHelper.getCidKey(GRAPH_ID_PREFIX));
-        if (next != null) {
-            return String.valueOf(Int64Value.parseFrom(next).getValue());
+        try (var session = handler.getSession(pid)) {
+            var next = session.sessionOp().get(GraphIdManager.DEFAULT_CF_NAME,
+                                               MetadataKeyHelper.getCidKey(GRAPH_ID_PREFIX));
+            if (next != null) {
+                return String.valueOf(Int64Value.parseFrom(next).getValue());
+            }
+            return "NOT_FOUND";
         }
-        return "NOT_FOUND";
     }
 
     @PostMapping(value = "/update_graph_id/{partition_id}", produces = "application/json")
@@ -393,67 +394,69 @@ public class FixGraphIdController {
 
     @GetMapping(value = "/graph_ids/{id}", produces = "application/json")
     public Map<Integer, Map<String, String>> allGraphIds(@PathVariable(value = "id") int id) {
-        var session = nodeService.getStoreEngine().getBusinessHandler().getSession(id);
-        var graphs = getGraphIds(session);
-        var slotIds = getSlotIds(session);
-        Map<Integer, Map<String, String>> result = new HashMap<>();
-        for (int i = 0; i < 65536; i++) {
-            var start = getShortBytes(i);
-            var end = getShortBytes(i + 1);
-            long size = session.getApproximateDataSize(start, end);
-            long count = 0;
-            if (size > 0 && size < 512) {
-                count = session.sessionOp().keyCount(start, end, "g+v");
-                if (count == 0) {
-                    continue;
+        try (var session = nodeService.getStoreEngine().getBusinessHandler().getSession(id)) {
+            var graphs = getGraphIds(session);
+            var slotIds = getSlotIds(session);
+            Map<Integer, Map<String, String>> result = new HashMap<>();
+            for (int i = 0; i < 65536; i++) {
+                var start = getShortBytes(i);
+                var end = getShortBytes(i + 1);
+                long size = session.getApproximateDataSize(start, end);
+                long count = 0;
+                if (size > 0 && size < 512) {
+                    count = session.sessionOp().keyCount(start, end, "g+v");
+                    if (count == 0) {
+                        continue;
+                    }
+                }
+                if (size > 0 || graphs.containsKey(i)) {
+                    Map<String, String> tmp = new HashMap<>();
+                    tmp.put("size", String.valueOf(size));
+                    tmp.put("graph", graphs.getOrDefault(i, "not found"));
+                    if (count > 0) {
+                        tmp.put("count", String.valueOf(count));
+                    }
+                    if (slotIds.contains(i)) {
+                        tmp.put("has_slot_id", "true");
+                    }
+                    result.put(i, tmp);
                 }
             }
-            if (size > 0 || graphs.containsKey(i)) {
-                Map<String, String> tmp = new HashMap<>();
-                tmp.put("size", String.valueOf(size));
-                tmp.put("graph", graphs.getOrDefault(i, "not found"));
-                if (count > 0) {
-                    tmp.put("count", String.valueOf(count));
-                }
-                if (slotIds.contains(i)) {
-                    tmp.put("has_slot_id", "true");
-                }
-                result.put(i, tmp);
-            }
+            return result;
         }
-        return result;
     }
 
     @GetMapping(value = "/check/{id}", produces = "application/json")
     public Map<Integer, Map<String, String>> checkGraphId(@PathVariable(value = "id") int id) {
         var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
-        var session = businessHandler.getSession(id);
-        Map<Integer, String> graphs = getGraphIds(session);
+        try (var session = businessHandler.getSession(id)) {
+            Map<Integer, String> graphs = getGraphIds(session);
 
-        var result = new HashMap<Integer, Map<String, String>>();
-        var samples = scanAndSample(session);
+            var result = new HashMap<Integer, Map<String, String>>();
+            var samples = scanAndSample(session);
 
-        for (var entry : samples.entrySet()) {
-            var graphId = entry.getKey();
-            var value = entry.getValue();
+            for (var entry : samples.entrySet()) {
+                var graphId = entry.getKey();
+                var value = entry.getValue();
 
-            Map<String, String> map = new HashMap<>();
-            map.put("size", String.valueOf(value.get("size")));
-            map.put("vertex count", String.valueOf(value.get("vCount")));
-            map.put("in edge count", String.valueOf(value.get("eCount")));
-            map.put("graph id", graphs.getOrDefault(graphId, "not found"));
-            map.put("vLabels", String.valueOf(value.get("vLabels")));
-            map.put("eLabels", String.valueOf(value.get("eLabels")));
+                Map<String, String> map = new HashMap<>();
+                map.put("size", String.valueOf(value.get("size")));
+                map.put("vertex count", String.valueOf(value.get("vCount")));
+                map.put("in edge count", String.valueOf(value.get("eCount")));
+                map.put("graph id", graphs.getOrDefault(graphId, "not found"));
+                map.put("vLabels", String.valueOf(value.get("vLabels")));
+                map.put("eLabels", String.valueOf(value.get("eLabels")));
 
-            var list1 = (List<RocksDBSession.BackendColumn>) value.get("vSample");
-            var list2 = (List<RocksDBSession.BackendColumn>) value.get("eSample");
+                var list1 = (List<RocksDBSession.BackendColumn>) value.get("vSample");
+                var list2 = (List<RocksDBSession.BackendColumn>) value.get("eSample");
 
-            var parseResult = runDeserialize(list1, list2);
-            map.put("graphs", parseResult.getOrDefault("graphs", ""));
-            map.put("samples", parseResult.getOrDefault("samples", ""));
-            result.put(graphId, map);
+                var parseResult = runDeserialize(list1, list2);
+                map.put("graphs", parseResult.getOrDefault("graphs", ""));
+                map.put("samples", parseResult.getOrDefault("samples", ""));
+                result.put(graphId, map);
+            }
+            return result;
         }
-        return result;
     }
 
     @GetMapping(value = "/delete_graph_id/{partition}/{graph_id}", produces = "application/json")
@@ -464,13 +467,15 @@ public class FixGraphIdController {
         increaseOne(end);
         var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
 
-        var op = businessHandler.getSession(pid).sessionOp();
-        var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
-        for (var table : tables) {
-            op.deleteRange(table, start, end);
+        try (var session = businessHandler.getSession(pid)) {
+            var op = session.sessionOp();
+            var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
+            for (var table : tables) {
+                op.deleteRange(table, start, end);
+            }
+            op.commit();
+            return "OK";
         }
-        op.commit();
-        return "OK";
     }
 
     @GetMapping(value = "/clean/{graph:.+}", produces = "application/json")
@@ -483,27 +488,28 @@ public class FixGraphIdController {
 
         var partitions = businessHandler.getPartitionIds(graph);
         for (var pid : partitions) {
-            var session = businessHandler.getSession(pid);
-            var op = session.sessionOp();
+            try (var session = businessHandler.getSession(pid)) {
+                var op = session.sessionOp();
 
-            for (String table : tables) {
-                boolean isVertex = QueryUtil.isVertex(table);
-                try (var itr = op.scan(table, keyCreator.getStartKey(pid, graph),
-                                       keyCreator.getEndKey(pid, graph), 0)) {
-                    while (itr.hasNext()) {
-                        var col = (RocksDBSession.BackendColumn) itr.next();
-                        BackendColumn newCol = BackendColumn.of(
-                                Arrays.copyOfRange(col.name, Short.BYTES,
-                                                   col.name.length - Short.BYTES), col.value);
-                        try {
-                            QueryUtil.parseEntry(supplier, newCol, isVertex);
-                        } catch (Exception e) {
-                            op.delete(table, col.name);
+                for (String table : tables) {
+                    boolean isVertex = QueryUtil.isVertex(table);
+                    try (var itr = op.scan(table, keyCreator.getStartKey(pid, graph),
+                                           keyCreator.getEndKey(pid, graph), 0)) {
+                        while (itr.hasNext()) {
+                            var col = (RocksDBSession.BackendColumn) itr.next();
+                            BackendColumn newCol = BackendColumn.of(
+                                    Arrays.copyOfRange(col.name, Short.BYTES,
+                                                       col.name.length - Short.BYTES), col.value);
+                            try {
+                                QueryUtil.parseEntry(supplier, newCol, isVertex);
+                            } catch (Exception e) {
+                                op.delete(table, col.name);
+                            }
                         }
                     }
                 }
+                op.commit();
             }
-            op.commit();
         }
 
         return "OK";

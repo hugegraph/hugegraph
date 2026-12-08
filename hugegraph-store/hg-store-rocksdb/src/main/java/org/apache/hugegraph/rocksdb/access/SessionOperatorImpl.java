@@ -381,7 +381,7 @@ public class SessionOperatorImpl implements SessionOperator {
             }
 
             @Override
-            public void close() {
+            public synchronized void close() {
                 if (closed) {
                     return;
                 }
@@ -436,8 +436,9 @@ public class SessionOperatorImpl implements SessionOperator {
 
     @Override
     public long keyCount(byte[] start, byte[] end, String tableName) {
-        ScanIterator it = scan(tableName, start, end, ScanIterator.Trait.SCAN_LT_END);
-        return it.count();
+        try (ScanIterator iterator = scan(tableName, start, end, ScanIterator.Trait.SCAN_LT_END)) {
+            return iterator.count();
+        }
     }
 
     @Override
