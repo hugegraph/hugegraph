@@ -211,7 +211,7 @@ public class EdgeLabelAPI extends API {
         @Schema(description = "The edge label name", required = true)
         @JsonProperty("name")
         public String name;
-        @Schema(description = "The edge label type: NORMAL, EDGE, or RELATION")
+        @Schema(description = "The edge label type: NORMAL, GENERAL, PARENT, or SUB")
         @JsonProperty("edgelabel_type")
         public EdgeLabelType edgeLabelType;
         @Schema(description = "The parent edge label name (for inheritance)")
@@ -277,10 +277,8 @@ public class EdgeLabelAPI extends API {
                 builder.asBase();
             } else if (this.edgeLabelType.sub()) {
                 builder.withBase(this.fatherLabel);
-            } else {
-                E.checkArgument(this.edgeLabelType.normal(),
-                                "Please enter a valid edge_label_type value " +
-                                "in [NORMAL, PARENT, SUB]");
+            } else if (this.edgeLabelType.general()) {
+                builder.asGeneral();
             }
             if (this.sourceLabel != null) {
                 builder.sourceLabel(this.sourceLabel);

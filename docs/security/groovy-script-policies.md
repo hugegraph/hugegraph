@@ -238,9 +238,12 @@ the current Store lifecycle preserves the original failure and cleanup failures.
 
 ## Validation
 
-Full compatibility CI runs the TinkerPop Structure and Process suites in both
-modes for Memory, RocksDB and HStore in weekly scheduled runs and on
-`release-`, `test-` and `tinkerpop-` validation branches.
+The weekly workflow selects Memory, RocksDB and HStore for the full TinkerPop
+Structure and Process suites in both modes. On `release-`, `test-` and
+`tinkerpop-` validation branches, the same suites run in the backend jobs
+selected by CI preflight. HStore remains subject to its job-selection input.
+The HStore matrix applies the selected mode to both the Store service and the
+TinkerPop test JVM.
 
 Build the complete reactor with Java 17, then select the relevant policy tests:
 

@@ -17,11 +17,16 @@
 
 package org.apache.hugegraph.api;
 
+import java.util.List;
 import java.util.Map;
+
+import org.apache.hugegraph.util.JsonUtil;
+import org.junit.Assert;
 
 import org.junit.Before;
 import org.junit.Test;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.common.collect.ImmutableMap;
 
 import jakarta.ws.rs.core.Response;
@@ -50,6 +55,22 @@ public class EdgeLabelApiTest extends BaseApiTest {
                            "}";
         Response r = client().post(PATH, edgeLabel);
         assertResponseStatus(201, r);
+    }
+
+    @Test
+    public void testGeneralEdgeLabelRoundTrip() {
+        String definition = JsonUtil.toJson(Map.of("name", "general", "edgelabel_type", "GENERAL",
+                                                  "links", List.of(Map.of("person", "software"))));
+        assertResponseStatus(201, client().post(PATH, definition));
+        try (Response read = client().get(PATH, "general")) {
+            assertResponseStatus(200, read);
+            Map<String, Object> schema = JsonUtil.fromJson(read.readEntity(String.class),
+                    new TypeReference<Map<String, Object>>() {});
+            Assert.assertEquals("GENERAL", schema.get("edgelabel_type"));
+            schema.remove("id");
+            schema.put("name", "general_restored");
+            assertResponseStatus(201, client().post(PATH, JsonUtil.toJson(schema)));
+        }
     }
 
     @Test

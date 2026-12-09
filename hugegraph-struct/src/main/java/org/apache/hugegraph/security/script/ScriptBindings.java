@@ -366,7 +366,7 @@ public final class ScriptBindings {
 
         Object copy(Object value, int depth) {
             if ((this.bounded && ++this.nodes > 4096) || depth > 16) {
-                throw denied("binding structure limit");
+                throw this.unsupported("binding structure limit");
             }
             if (value == null) {
                 return null;
@@ -400,7 +400,7 @@ public final class ScriptBindings {
                 return this.copies.computeIfAbsent(value, date -> this.materialize ? new Date(((Date) date).getTime()) : date);
             }
             if (this.active.put(value, Boolean.TRUE) != null) {
-                throw denied("cyclic binding");
+                throw this.unsupported("cyclic binding");
             }
             try {
                 if (this.copies.containsKey(value)) {

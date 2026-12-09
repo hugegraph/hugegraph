@@ -422,11 +422,24 @@ public class PolicyScriptEngineTest {
     }
 
     @Test
+    public void testCompiledScriptAcceptsUnreferencedBindings() throws Exception {
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY)) {
+            engine.put("unused", "default");
+            CompiledScript script = engine.compile("1");
+            Assert.assertEquals(1, script.eval(new SimpleBindings(Map.of("extra", 2))));
+            Assert.assertEquals(1, script.eval(new SimpleBindings(Map.of("unused", 3))));
+            Assert.assertEquals(1, script.eval(new SimpleBindings()));
+        }
+    }
+
+    @Test
     public void testPreparedScriptsCheckBindingTypesAndClose() throws Exception {
         PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY);
         CompiledScript script = engine.compile("value + 1",
                 new SimpleBindings(Map.of("value", 1)));
-        Assert.assertEquals(3, script.eval(new SimpleBindings(Map.of("value", 2))));
+        Assert.assertEquals(3, script.eval(new SimpleBindings(Map.of("value", 2, "unused", 4))));
+        Assert.assertThrows(ScriptException.class,
+                            () -> script.eval(new SimpleBindings(Map.of("unused", 4))));
         Assert.assertThrows(ScriptException.class,
                             () -> script.eval(new SimpleBindings(Map.of("value", "different type"))));
         engine.close();

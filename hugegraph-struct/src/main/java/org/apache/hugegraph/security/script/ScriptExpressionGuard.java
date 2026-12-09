@@ -218,7 +218,9 @@ public final class ScriptExpressionGuard extends CompilationCustomizer {
             public void visitStaticMethodCallExpression(StaticMethodCallExpression call) {
                 String type = call.getOwnerType().redirect().getName();
                 if (type.equals(ScriptExecutionBudget.class.getName())) {
-                    if (!"check".equals(call.getMethod())) {
+                    boolean trustedScope = call.getLineNumber() == 1 &&
+                                           ("enter".equals(call.getMethod()) || "exit".equals(call.getMethod()));
+                    if (!"check".equals(call.getMethod()) && !trustedScope) {
                         throw denied("static method call");
                     }
                 } else if (type.equals(ScriptDataOperations.class.getName()) &&

@@ -654,6 +654,8 @@ jobs:
           mvn clean package -U -Dmaven.javadoc.skip=true -Dmaven.test.skip=true -ntp --fail-at-end
 
       - name: Prepare env and service
+        env:
+          JAVA_TOOL_OPTIONS: -Dhugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}
         run: |
           VERSION=$(grep -E '^VersionInBash=' \
             hugegraph-commons/hugegraph-common/src/main/resources/version.properties | cut -d'=' -f2-)
@@ -689,9 +691,11 @@ jobs:
           echo "[ci] open-file limit for HStore:" \
                "soft=$(ulimit -Sn), hard=$(ulimit -Hn)"
           $TRAVIS_DIR/install-backend.sh $BACKEND
-          VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+          STORE_DIR=hugegraph-store/apache-hugegraph-store-$VERSION
+          jcmd "$(cat "$STORE_DIR/bin/pid")" VM.system_properties |
+            grep -Fx 'hugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}'
           echo "PD_DIR=hugegraph-pd/apache-hugegraph-pd-$VERSION" >> "$GITHUB_ENV"
-          echo "STORE_DIR=hugegraph-store/apache-hugegraph-store-$VERSION" >> "$GITHUB_ENV"
+          echo "STORE_DIR=$STORE_DIR" >> "$GITHUB_ENV"
 
       - name: Run unit test
         run: |

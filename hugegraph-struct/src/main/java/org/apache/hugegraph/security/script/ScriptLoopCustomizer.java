@@ -22,6 +22,7 @@ import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.expr.ArgumentListExpression;
 import org.codehaus.groovy.ast.expr.ClosureExpression;
+import org.codehaus.groovy.ast.expr.DeclarationExpression;
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.BlockStatement;
@@ -29,11 +30,14 @@ import org.codehaus.groovy.ast.stmt.DoWhileStatement;
 import org.codehaus.groovy.ast.stmt.ExpressionStatement;
 import org.codehaus.groovy.ast.stmt.ForStatement;
 import org.codehaus.groovy.ast.stmt.Statement;
+import org.codehaus.groovy.ast.stmt.TryCatchStatement;
 import org.codehaus.groovy.ast.stmt.WhileStatement;
 import org.codehaus.groovy.classgen.GeneratorContext;
 import org.codehaus.groovy.control.CompilePhase;
 import org.codehaus.groovy.control.SourceUnit;
 import org.codehaus.groovy.control.customizers.CompilationCustomizer;
+import org.codehaus.groovy.syntax.Token;
+import org.codehaus.groovy.syntax.Types;
 
 /** Captures a request deadline in the script so returned closures retain it. */
 public final class ScriptLoopCustomizer extends CompilationCustomizer {
@@ -45,6 +49,8 @@ public final class ScriptLoopCustomizer extends CompilationCustomizer {
     @Override
     public void call(SourceUnit source, GeneratorContext context, ClassNode node) {
         new ClassCodeVisitorSupport() {
+
+            private int closureIndex;
             @Override
             protected SourceUnit getSourceUnit() {
                 return source;
@@ -61,8 +67,27 @@ public final class ScriptLoopCustomizer extends CompilationCustomizer {
 
             @Override
             public void visitClosureExpression(ClosureExpression expression) {
-                expression.setCode(this.checked(expression.getCode()));
+                // Deferred Gremlin closures run after the script has returned. Install the
+                // captured deadline for helpers that retrieve the budget on the consumer thread.
+                BlockStatement block = new BlockStatement();
+                StaticMethodCallExpression enter = budgetCall("enter", "__hgDeadline");
+                VariableExpression previous = new VariableExpression(
+                        "__hgPreviousDeadline" + this.closureIndex++, ClassHelper.Long_TYPE);
+                block.addStatement(new ExpressionStatement(new DeclarationExpression(
+                        previous, Token.newSymbol(Types.ASSIGN, -1, -1), enter)));
+                block.addStatement(new TryCatchStatement(this.checked(expression.getCode()),
+                        new ExpressionStatement(budgetCall("exit", previous.getName()))));
+                expression.setCode(block);
                 super.visitClosureExpression(expression);
+            }
+
+            private StaticMethodCallExpression budgetCall(String method, String variable) {
+                StaticMethodCallExpression call = new StaticMethodCallExpression(
+                        ClassHelper.make(ScriptExecutionBudget.class), method,
+                        new ArgumentListExpression(new VariableExpression(variable)));
+                // Only compiler-created calls are marked as part of the trusted prelude.
+                call.setLineNumber(1);
+                return call;
             }
 
             @Override

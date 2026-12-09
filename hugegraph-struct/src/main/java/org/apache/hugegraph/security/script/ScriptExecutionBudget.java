@@ -31,13 +31,15 @@ public final class ScriptExecutionBudget {
         return current == null ? System.nanoTime() + TIMEOUT_MILLIS * 1000000L : current;
     }
 
-    static Long enter(long deadline) {
+    public static Long enter(long deadline) {
         Long previous = CURRENT_DEADLINE.get();
-        CURRENT_DEADLINE.set(deadline);
+        if (previous == null || deadline - previous < 0) {
+            CURRENT_DEADLINE.set(deadline);
+        }
         return previous;
     }
 
-    static void exit(Long previous) {
+    public static void exit(Long previous) {
         if (previous == null) {
             CURRENT_DEADLINE.remove();
         } else {

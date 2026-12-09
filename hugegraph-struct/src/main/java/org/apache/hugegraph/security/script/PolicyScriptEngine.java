@@ -116,11 +116,11 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
 
     @Override
     public Object eval(String source, ScriptContext context) throws ScriptException {
-        return this.evaluate(source, context, null, null);
+        return this.evaluate(source, context, null, null, false);
     }
 
     private Object evaluate(String source, ScriptContext context, CompiledUnit compiled,
-                            Map<String, Class<?>> types) throws ScriptException {
+                            Map<String, Class<?>> types, boolean fixedTypes) throws ScriptException {
         this.metrics.evaluated();
         PendingSession pending = null;
         boolean returned = false;
@@ -143,8 +143,13 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
             if (this.closed) {
                 throw new ScriptException("SCRIPT_ENGINE_CLOSED");
             }
-            if (types != null && !types.equals(ScriptBindings.types(isolated))) {
-                throw new ScriptException("SCRIPT_BINDING_TYPE_CHANGED");
+            if (types != null && !ScriptBindings.types(isolated).entrySet().containsAll(types.entrySet())) {
+                if (fixedTypes) {
+                    throw new ScriptException("SCRIPT_BINDING_TYPE_CHANGED");
+                }
+                // JSR 223 callers can supply a new context. Specialize for the new bindings
+                // through the same guarded compiler and cache used by the eager compilation.
+                compiled = this.prepare(source, isolated);
             }
             if (compiled == null) {
                 checkSource(source);
@@ -545,6 +550,10 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
     }
 
     public CompiledScript compile(String source, Bindings prototype) throws ScriptException {
+        return this.compile(source, prototype, true);
+    }
+
+    private CompiledScript compile(String source, Bindings prototype, boolean fixedTypes) throws ScriptException {
         Bindings bindings = ScriptBindings.execution(prototype, this.profile);
         checkSource(source);
         CompiledUnit unit = this.prepare(source, bindings);
@@ -552,7 +561,7 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
         return new CompiledScript() {
             @Override
             public Object eval(ScriptContext context) throws ScriptException {
-                return PolicyScriptEngine.this.evaluate(source, context, unit, types);
+                return PolicyScriptEngine.this.evaluate(source, context, unit, types, fixedTypes);
             }
 
             @Override
@@ -570,7 +579,7 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
             bindings.putAll(globals);
         }
         bindings.putAll(this.getBindings(ScriptContext.ENGINE_SCOPE));
-        return this.compile(source, bindings);
+        return this.compile(source, bindings, false);
     }
 
     @Override

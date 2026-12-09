@@ -24,6 +24,7 @@ import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.script.ScriptException;
@@ -31,7 +32,9 @@ import javax.script.SimpleBindings;
 
 import org.apache.hugegraph.security.script.PolicyScriptEngine;
 import org.apache.hugegraph.security.script.ScriptCompilerConfiguration;
+import org.apache.hugegraph.security.script.ScriptExecutionBudget;
 import org.apache.hugegraph.security.script.ScriptExecutionProfile;
+import org.apache.hugegraph.security.script.ScriptLoopCustomizer;
 import org.apache.hugegraph.security.script.ScriptMethodPolicy;
 import org.apache.hugegraph.security.script.ScriptSecurityMode;
 import org.apache.hugegraph.security.script.ScriptSyntaxGuard;
@@ -48,10 +51,36 @@ import org.codehaus.groovy.transform.GroovyASTTransformation;
 import org.junit.Assert;
 import org.junit.Test;
 
+import groovy.lang.Closure;
 import groovy.lang.GroovyClassLoader;
 import groovy.lang.Script;
 
 public class ScriptPolicyCompilationTest {
+
+    @Test
+    public void testDeferredClosureRestoresItsDeadlineAndTheConsumerBudget() throws Exception {
+        CompilerConfiguration configuration = new CompilerConfiguration();
+        configuration.addCompilationCustomizers(new ScriptLoopCustomizer());
+        try (GroovyClassLoader loader = new GroovyClassLoader(getClass().getClassLoader(), configuration)) {
+            Class<?> type = loader.parseClass(
+                    "import org.apache.hugegraph.security.script.ScriptExecutionBudget\n" +
+                    "final long __hgDeadline = ScriptExecutionBudget.deadline()\n" +
+                    "[__hgDeadline, { ScriptExecutionBudget.deadline() }, { throw new IllegalStateException() }]");
+            List<?> result = (List<?>) ((Script) type.getDeclaredConstructor().newInstance()).run();
+            long deadline = (Long) result.get(0);
+            Closure<?> closure = (Closure<?>) result.get(1);
+            Closure<?> failing = (Closure<?>) result.get(2);
+            Long previous = ScriptExecutionBudget.enter(deadline + 1);
+            try {
+                Assert.assertEquals(deadline, closure.call());
+                Assert.assertEquals(deadline + 1, ScriptExecutionBudget.deadline());
+                Assert.assertThrows(IllegalStateException.class, failing::call);
+                Assert.assertEquals(deadline + 1, ScriptExecutionBudget.deadline());
+            } finally {
+                ScriptExecutionBudget.exit(previous);
+            }
+        }
+    }
 
     @Test
     public void testModeParsingDoesNotFallBack() {

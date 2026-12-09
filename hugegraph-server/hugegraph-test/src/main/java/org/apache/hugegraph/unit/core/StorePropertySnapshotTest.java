@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.unit.core;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,6 +52,27 @@ public class StorePropertySnapshotTest {
             Assert.assertThrows(ScriptException.class,
                                 () -> engine.eval("element.properties().put('age', 1); true", bindings));
             Assert.assertEquals(20, element.property("age"));
+        }
+    }
+
+    @Test
+    public void testUnsupportedStoredStructuresDoNotHideOtherProperties() throws Exception {
+        Object nested = "value";
+        for (int i = 0; i < 17; i++) {
+            nested = List.of(nested);
+        }
+        List<Object> cyclic = new ArrayList<>();
+        cyclic.add(cyclic);
+        ScriptElementView element = new ScriptElementView("v1", "person",
+                Map.of("age", 20, "nested", nested, "cyclic", cyclic));
+        Assert.assertEquals(Map.of("age", 20), element.properties());
+        for (String key : List.of("nested", "cyclic")) {
+            Assert.assertTrue(element.hasProperty(key));
+            Assert.assertThrows(IllegalArgumentException.class, () -> element.property(key));
+        }
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.STORE_FILTER)) {
+            Assert.assertEquals(true, engine.eval("element.property('age') == 20",
+                    new SimpleBindings(Map.of("element", element))));
         }
     }
 
