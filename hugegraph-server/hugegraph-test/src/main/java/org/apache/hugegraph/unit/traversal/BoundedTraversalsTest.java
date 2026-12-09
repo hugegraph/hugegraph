@@ -157,7 +157,7 @@ public class BoundedTraversalsTest {
         input.label = VERTEX_LABEL;
         TrackingVertices source = new TrackingVertices(input.vertices(this.graph));
         try {
-            IllegalStateException failure = Assert.assertThrows(IllegalStateException.class,
+            IllegalArgumentException failure = Assert.assertThrows(IllegalArgumentException.class,
                                                                   () -> this.shortestPaths(source));
             Assert.assertEquals(11, source.delivered);
             Assert.assertTrue(source.closed);
@@ -215,7 +215,7 @@ public class BoundedTraversalsTest {
     @Test
     public void testMultiNodeShortestPathClosesInputWhenTooFewVerticesExist() {
         TrackingVertices source = new TrackingVertices(List.of(this.vertex(1L)).iterator());
-        IllegalStateException failure = Assert.assertThrows(IllegalStateException.class,
+        IllegalArgumentException failure = Assert.assertThrows(IllegalArgumentException.class,
                                                               () -> this.shortestPaths(source));
         Assert.assertTrue(failure.getMessage().contains("got: 1"));
         Assert.assertTrue(source.closed);
@@ -262,7 +262,7 @@ public class BoundedTraversalsTest {
         }
         IllegalStateException closeFailure = new IllegalStateException("close failed");
         TrackingVertices source = new TrackingVertices(vertices.iterator(), closeFailure);
-        IllegalStateException failure = Assert.assertThrows(IllegalStateException.class,
+        IllegalArgumentException failure = Assert.assertThrows(IllegalArgumentException.class,
                                                               () -> this.shortestPaths(source));
         Assert.assertTrue(failure.getMessage().contains("got: " + count));
         Assert.assertTrue(source.closed);

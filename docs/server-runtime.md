@@ -569,6 +569,9 @@ calculation or cause early stopping.
 
 ## HTTP request errors
 
+Multi-node shortest path requires 2 to 10 vertices found by the graph lookup.
+Requests outside this range return HTTP 400.
+
 The supplied WebSocket/HTTP channelizer releases each HTTP request buffer once,
 including when a traversal alias is unknown. Such a request returns one HTTP 400, and a
 later valid request on the same keep-alive connection receives its own response. This

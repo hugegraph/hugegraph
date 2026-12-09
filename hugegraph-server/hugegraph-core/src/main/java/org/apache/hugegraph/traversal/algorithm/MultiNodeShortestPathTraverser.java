@@ -76,10 +76,10 @@ public class MultiNodeShortestPathTraverser extends OltpTraverser {
                 vertexList.add(vertices.next());
             }
             vertexCount = vertexList.size();
-            E.checkState(vertexCount >= 2 && vertexCount <= MAX_VERTICES,
-                         "The number of vertices of multiple node shortest path " +
-                         "must in [2, %s], but got: %s",
-                         MAX_VERTICES, vertexCount);
+            E.checkArgument(vertexCount >= 2 && vertexCount <= MAX_VERTICES,
+                            "The number of vertices of multiple node shortest path " +
+                            "must in [2, %s], but got: %s",
+                            MAX_VERTICES, vertexCount);
         } catch (RuntimeException | Error e) {
             failure = e;
             throw e;
