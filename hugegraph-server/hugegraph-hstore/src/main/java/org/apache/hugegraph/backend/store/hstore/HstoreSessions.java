@@ -38,6 +38,15 @@ public abstract class HstoreSessions extends BackendSessionPool {
         super(config, database + "/" + store);
     }
 
+    synchronized void closeAfterFailedOpen() {
+        // An unpublished pool can own its base session before the first borrower.
+        if (this.closed()) {
+            this.doClose();
+        } else {
+            this.close();
+        }
+    }
+
     public abstract Set<String> openedTables();
 
     public abstract void createTable(String... tables);

@@ -28,7 +28,9 @@ import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -38,6 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.hugegraph.auth.AuthManager;
 import org.apache.hugegraph.backend.store.BackendStoreProvider;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.config.HugeConfig;
@@ -82,6 +85,150 @@ public class HugeFactoryTest {
 
         Mockito.verify(failed).closeCurrentThreadTransaction();
         Mockito.verify(cleaned).closeCurrentThreadTransaction();
+    }
+
+    @Test
+    public void testFactoryRemovesCurrentOwnerWithNormalizedName() throws Exception {
+        HugeConfig config = factoryMemoryConfig("Factory_Uppercase_Owner");
+        HugeGraph owner = HugeFactory.open(config);
+        try {
+            owner.close();
+            Map<?, ?> owners = Whitebox.getInternalState(HugeFactory.class, "GRAPHS");
+            Assert.assertTrue(owners.containsValue(owner));
+            HugeFactory.removeIfCurrent(owner);
+            Assert.assertFalse(owners.containsValue(owner));
+        } finally {
+            HugeFactory.removeIfCurrent(owner);
+        }
+    }
+
+    @Test
+    public void testFactoryReopensOnlyAfterCleanupCompletes() throws Exception {
+        HugeConfig config = factoryMemoryConfig("factory_reopen_pending_cleanup");
+        StandardHugeGraph owner = (StandardHugeGraph) HugeFactory.open(config);
+        owner.closeCurrentThreadTransaction();
+        BackendStoreProvider provider = Mockito.spy(owner.storeProvider());
+        Whitebox.setInternalState(owner, "storeProvider", provider);
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        IllegalStateException cleanup = new IllegalStateException("provider cleanup failed");
+        Mockito.doAnswer(call -> {
+            closing.countDown();
+            Assert.assertTrue(resume.await(10L, TimeUnit.SECONDS));
+            throw cleanup;
+        }).doCallRealMethod().when(provider).close();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<?> close = executor.submit(() -> {
+            owner.close();
+            return null;
+        });
+        HugeGraph replacement = null;
+        try {
+            Assert.assertTrue(closing.await(10L, TimeUnit.SECONDS));
+            Assert.assertTrue(owner.closed());
+            Assert.assertThrows(IllegalStateException.class, () -> HugeFactory.open(config),
+                                failure -> Assert.assertContains("cleanup has not finished", failure.getMessage()));
+
+            resume.countDown();
+            Throwable failedClose = Assert.assertThrows(ExecutionException.class,
+                                                        () -> close.get(10L, TimeUnit.SECONDS));
+            Assert.assertSame(cleanup, failedClose.getCause());
+            Assert.assertThrows(IllegalStateException.class, () -> HugeFactory.open(config),
+                                failure -> Assert.assertContains("cleanup has not finished", failure.getMessage()));
+
+            owner.close();
+            replacement = HugeFactory.open(config);
+            Assert.assertNotSame(owner, replacement);
+            HugeFactory.removeIfCurrent(owner);
+            Assert.assertSame(replacement, HugeFactory.open(config));
+        } finally {
+            resume.countDown();
+            executor.shutdown();
+            try {
+                Assert.assertTrue(executor.awaitTermination(10L, TimeUnit.SECONDS));
+            } finally {
+                executor.shutdownNow();
+                Mockito.doCallRealMethod().when(provider).close();
+                HugeGraph remaining = replacement != null ? replacement : owner;
+                try {
+                    remaining.close();
+                } finally {
+                    HugeFactory.remove(remaining);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testFactoryRejectsReuseUntilPreDrainCloseCompletes() throws Exception {
+        HugeConfig config = factoryMemoryConfig("factory_reopen_before_drain");
+        StandardHugeGraph owner = (StandardHugeGraph) HugeFactory.open(config);
+        owner.closeCurrentThreadTransaction();
+        owner.tx().open();
+        AuthManager auth = Mockito.spy(owner.authManager());
+        Whitebox.setInternalState(owner, "authManager", auth);
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        Mockito.doAnswer(call -> {
+            closing.countDown();
+            Assert.assertTrue(resume.await(10L, TimeUnit.SECONDS));
+            return call.callRealMethod();
+        }).doCallRealMethod().when(auth).close();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<?> close = executor.submit(() -> {
+            owner.close();
+            return null;
+        });
+        HugeGraph replacement = null;
+        try {
+            Assert.assertTrue(closing.await(10L, TimeUnit.SECONDS));
+            Assert.assertFalse(owner.closed());
+            Assert.assertThrows(IllegalStateException.class, () -> HugeFactory.open(config),
+                                failure -> Assert.assertContains("cleanup has not finished", failure.getMessage()));
+
+            resume.countDown();
+            Throwable failedClose = Assert.assertThrows(ExecutionException.class,
+                                                        () -> close.get(10L, TimeUnit.SECONDS));
+            Assert.assertContains("Ensure scheduler and tx closed", failedClose.getCause().getMessage());
+            Assert.assertFalse(owner.closed());
+            Assert.assertThrows(IllegalStateException.class, owner::taskScheduler,
+                                failure -> Assert.assertContains("Can't find task scheduler", failure.getMessage()));
+            Assert.assertThrows(IllegalStateException.class, () -> HugeFactory.open(config),
+                                failure -> Assert.assertContains("cleanup has not finished", failure.getMessage()));
+
+            owner.closeCurrentThreadTransaction();
+            owner.close();
+            replacement = HugeFactory.open(config);
+            Assert.assertNotSame(owner, replacement);
+            Assert.assertNotNull(replacement.taskScheduler());
+        } finally {
+            resume.countDown();
+            executor.shutdown();
+            try {
+                Assert.assertTrue(executor.awaitTermination(10L, TimeUnit.SECONDS));
+            } finally {
+                executor.shutdownNow();
+                owner.closeCurrentThreadTransaction();
+                Mockito.doCallRealMethod().when(auth).close();
+                HugeGraph remaining = replacement != null ? replacement : owner;
+                try {
+                    remaining.close();
+                } finally {
+                    HugeFactory.remove(remaining);
+                }
+            }
+        }
+    }
+
+    private static HugeConfig factoryMemoryConfig(String name) {
+        RegisterUtil.registerBackends();
+        HugeConfig config = FakeObjects.newConfig();
+        config.setProperty("backend", "memory");
+        config.setProperty("serializer", "text");
+        config.setProperty("store", name);
+        return config;
     }
 
     @Test

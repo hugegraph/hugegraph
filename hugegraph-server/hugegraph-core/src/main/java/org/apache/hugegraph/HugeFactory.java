@@ -89,7 +89,9 @@ public class HugeFactory {
         name = name.toLowerCase();
         String spaceGraphName = graphSpace + "-" + name;
         StandardHugeGraph graph = GRAPHS.get(spaceGraphName);
-        if (graph == null || graph.closed()) {
+        if (graph == null || graph.closeStarted()) {
+            E.checkState(graph == null || graph.closeCompleted(),
+                         "Graph '%s' cleanup has not finished", spaceGraphName);
             graph = new StandardHugeGraph(config);
             GRAPHS.put(spaceGraphName, graph);
         } else {
@@ -112,6 +114,11 @@ public class HugeFactory {
     public static synchronized void remove(HugeGraph graph) {
         String spaceGraphName = graph.spaceGraphName();
         GRAPHS.remove(spaceGraphName);
+    }
+
+    public static synchronized void removeIfCurrent(HugeGraph owner) {
+        // The name may be normalized and the graph space may have changed since open.
+        GRAPHS.values().removeIf(graph -> graph == owner);
     }
 
     public static void closeCurrentThreadTransactions() {
