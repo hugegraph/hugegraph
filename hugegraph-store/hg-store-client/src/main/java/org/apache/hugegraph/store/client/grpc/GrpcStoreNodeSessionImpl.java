@@ -158,6 +158,11 @@ class GrpcStoreNodeSessionImpl implements HgStoreNodeSession {
         return !this.isAutoCommit;
     }
 
+    @Override
+    public boolean hasPendingWrites() {
+        return !this.batchEntries.isEmpty();
+    }
+
     private void resetTx() {
         this.isAutoCommit = true;
         this.batchId = null;
