@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.store.core.snapshot;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -26,18 +27,24 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.pd.grpc.pulse.CleanType;
+import org.apache.hugegraph.rocksdb.access.RocksDBFactory;
+import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.rocksdb.access.ScanIterator;
 import org.apache.hugegraph.store.PartitionEngine;
 import org.apache.hugegraph.store.UnitTestBase;
@@ -449,6 +456,99 @@ public class HgSnapshotHandlerTest extends StoreEngineTestBase {
             businessHandler.unlockCompactionRange(partitionId);
             BusinessHandlerImpl.setCompactionRangeLockWaitMillis(originalWaitMillis);
         }
+    }
+
+    @Test
+    public void testPartitionCleanupReleasesSnapshotAndRollsBackOnScanFailure() throws Exception {
+        int partitionId = 13;
+        String graph = "graph0";
+        Partition partition = createPartitionEngine(partitionId).getPartition(graph);
+        BusinessHandlerImpl handler = (BusinessHandlerImpl) getStoreEngine().getBusinessHandler();
+        String table = UnitTestBase.DEFAULT_TEST_TABLE;
+        byte[] firstKey = "a".getBytes(StandardCharsets.UTF_8);
+        byte[] secondKey = "b".getBytes(StandardCharsets.UTF_8);
+        byte[] lastKey = "d".getBytes(StandardCharsets.UTF_8);
+        byte[] value = {42};
+        BusinessHandler.TxBuilder tx = handler.txBuilder(graph, partitionId)
+                                              .put(1, table, firstKey, value)
+                                              .put(2, table, secondKey, value);
+        // Fill one cleanup batch and leave a final row for the trailing commit.
+        for (int i = 0; i < 10_000; i++) {
+            tx.put(3, table, ("c" + i).getBytes(StandardCharsets.UTF_8), value);
+        }
+        tx.put(3, table, lastKey, value).build().commit();
+        byte[] firstRow = handler.getKeyCreator().getKey(partitionId, graph, 1, firstKey);
+        byte[] secondRow = handler.getKeyCreator().getKey(partitionId, graph, 2, secondKey);
+        byte[] lastRow = handler.getKeyCreator().getKey(partitionId, graph, 3, lastKey);
+
+        IllegalStateException failure = new IllegalStateException("stop cleanup before commit");
+        Function<Integer, Boolean> failAfterFirstDelete = code -> {
+            if (code == 2) {
+                throw failure;
+            }
+            return false;
+        };
+        try (RocksDBSession session = handler.getSession(partition.getId())) {
+            long snapshots = session.getDB().getLongProperty("rocksdb.num-snapshots");
+            int references = session.getRefCount();
+            int iterators = session.getIteratorMap().size();
+            InvocationTargetException thrown = assertThrows(InvocationTargetException.class,
+                    () -> runPartitionCleanup(handler, partition, failAfterFirstDelete));
+            assertEquals(failure, thrown.getCause());
+            assertEquals(snapshots, session.getDB().getLongProperty("rocksdb.num-snapshots"));
+            assertEquals(references, session.getRefCount());
+            assertEquals(iterators, session.getIteratorMap().size());
+            assertArrayEquals(value, session.sessionOp().get(table, firstRow));
+
+            Function<Integer, Boolean> keepSecond = code -> code == 2;
+            runPartitionCleanup(handler, partition, keepSecond);
+            assertEquals(snapshots, session.getDB().getLongProperty("rocksdb.num-snapshots"));
+            assertEquals(references, session.getRefCount());
+            assertEquals(iterators, session.getIteratorMap().size());
+            assertNull(session.sessionOp().get(table, firstRow));
+            assertNull(session.sessionOp().get(table, lastRow));
+            assertArrayEquals(value, session.sessionOp().get(table, secondRow));
+        }
+    }
+
+    @Test
+    public void testPartitionCleanupCompactionDoesNotReopenClosedDatabase() throws Exception {
+        int partitionId = 14;
+        Partition partition = createPartitionEngine(partitionId).getPartition("graph0");
+        BusinessHandler handler = getStoreEngine().getBusinessHandler();
+        FutureTask<Boolean> cleanup = new FutureTask<>(
+                () -> runPartitionCleanup(handler, partition, code -> true));
+        Thread worker = new Thread(cleanup, "test-cleanup-close-db");
+        long originalWaitMillis = BusinessHandlerImpl.getCompactionRangeLockWaitMillis();
+        try {
+            assertTrue(handler.tryLockCompactionRange(partitionId));
+            try {
+                BusinessHandlerImpl.setCompactionRangeLockWaitMillis(10_000);
+                worker.start();
+                assertEquals(worker, awaitPoolWorkerBlockedInRangeLockWait(worker.getName()));
+                handler.closeDB(partitionId);
+            } finally {
+                handler.unlockCompactionRange(partitionId);
+                BusinessHandlerImpl.setCompactionRangeLockWaitMillis(originalWaitMillis);
+            }
+            assertTrue(cleanup.get(5, TimeUnit.SECONDS));
+            try (RocksDBSession session = RocksDBFactory.getInstance()
+                    .queryGraphDB(BusinessHandlerImpl.getDbName(partitionId))) {
+                assertNull(session);
+            }
+        } finally {
+            cleanup.cancel(true);
+        }
+    }
+
+    private static boolean runPartitionCleanup(BusinessHandler handler, Partition partition,
+                                               Function<Integer, Boolean> keep)
+                                               throws ReflectiveOperationException {
+        Method clean = BusinessHandlerImpl.class.getDeclaredMethod("cleanPartition",
+                                                                   Partition.class,
+                                                                   Function.class);
+        clean.setAccessible(true);
+        return (boolean) clean.invoke(handler, partition, keep);
     }
 
     /**

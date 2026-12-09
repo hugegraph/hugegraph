@@ -51,6 +51,7 @@ import org.apache.hugegraph.store.options.HgStoreEngineOptions;
 import org.apache.hugegraph.store.options.RaftRocksdbOptions;
 import org.apache.hugegraph.store.pd.FakePdServiceProvider;
 import org.apache.hugegraph.store.pd.PdProvider;
+import org.apache.hugegraph.store.util.HgStoreException;
 import org.junit.AfterClass;
 import org.junit.Assert;
 import org.junit.BeforeClass;
@@ -260,6 +261,51 @@ public class BatchGraphIsolationTest {
 
         Assert.assertEquals(10L, bytesToLong(read(graph1)));
         Assert.assertEquals(20L, bytesToLong(read(graph2)));
+    }
+
+    @Test
+    public void testRangeDeletionSharesTheBatchCommitBoundary() {
+        String graph = "mixed-range-batch";
+        String neighbour = "mixed-range-neighbour";
+        BatchEntry putInside = entry(OpType.OP_TYPE_PUT, "b").build();
+        BatchEntry putAtEnd = entry(OpType.OP_TYPE_PUT, "z").build();
+        handler.doBatch(graph, PARTITION_ID, List.of(putInside, putAtEnd));
+        handler.doBatch(neighbour, PARTITION_ID, List.of(putInside));
+
+        BatchEntry putBeforeRange = entry(OpType.OP_TYPE_PUT, "a").build();
+        BatchEntry removeRange = entry(OpType.OP_TYPE_DEL_RANGE, "b")
+                                 .setEndKey(Key.newBuilder().setKey(ByteString.copyFromUtf8("z")))
+                                 .build();
+        BatchEntry reversed = entry(OpType.OP_TYPE_DEL_RANGE, "z")
+                              .setEndKey(Key.newBuilder().setKey(ByteString.copyFromUtf8("a")))
+                              .build();
+        Assert.assertThrows(HgStoreException.class, () ->
+                handler.doBatch(graph, PARTITION_ID, List.of(putBeforeRange, removeRange, reversed)));
+        Assert.assertNull(readKey(graph, "a"));
+        Assert.assertArrayEquals(putInside.getValue().toByteArray(), readKey(graph, "b"));
+
+        BatchEntry putBeforeInsideRange = entry(OpType.OP_TYPE_PUT, "m").build();
+        BatchEntry putAfterRange = entry(OpType.OP_TYPE_PUT, "y").build();
+        handler.doBatch(graph, PARTITION_ID,
+                        List.of(putBeforeRange, putBeforeInsideRange, removeRange, putAfterRange));
+
+        Assert.assertArrayEquals(putBeforeRange.getValue().toByteArray(), readKey(graph, "a"));
+        Assert.assertNull(readKey(graph, "b"));
+        Assert.assertNull(readKey(graph, "m"));
+        Assert.assertArrayEquals(putAfterRange.getValue().toByteArray(), readKey(graph, "y"));
+        Assert.assertArrayEquals(putAtEnd.getValue().toByteArray(), readKey(graph, "z"));
+        Assert.assertArrayEquals(putInside.getValue().toByteArray(), readKey(neighbour, "b"));
+    }
+
+    private static BatchEntry.Builder entry(OpType type, String key) {
+        ByteString bytes = ByteString.copyFromUtf8(key);
+        return BatchEntry.newBuilder().setOpType(type).setTable(TABLES_MAP.get(VERTEX_TABLE))
+                         .setStartKey(Key.newBuilder().setCode(KEY_CODE).setKey(bytes))
+                         .setValue(bytes);
+    }
+
+    private static byte[] readKey(String graph, String key) {
+        return handler.doGet(graph, KEY_CODE, VERTEX_TABLE, key.getBytes(StandardCharsets.UTF_8));
     }
 
     private static void writeBatch(String graph, OpType type, byte[] value) {
