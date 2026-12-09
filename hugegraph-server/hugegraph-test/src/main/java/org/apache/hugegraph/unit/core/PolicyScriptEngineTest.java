@@ -410,6 +410,18 @@ public class PolicyScriptEngineTest {
     }
 
     @Test
+    public void testExplicitCompileUsesEngineBindingsAndChecksSourceImmediately() throws Exception {
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY)) {
+            engine.put("g", EmptyGraph.instance().traversal());
+            Assert.assertEquals(1, engine.compile(new java.io.StringReader("g.inject(1).next()")).eval());
+            Assert.assertEquals(1L, engine.compilationCount());
+            Assert.assertEquals(0L, engine.metrics().get("gremlinExecutions").longValue());
+            ScriptException invalid = Assert.assertThrows(ScriptException.class, () -> engine.compile("def ="));
+            Assert.assertTrue(invalid.getMessage().contains("SCRIPT_COMPILE_DENIED"));
+        }
+    }
+
+    @Test
     public void testPreparedScriptsCheckBindingTypesAndClose() throws Exception {
         PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY);
         CompiledScript script = engine.compile("value + 1",

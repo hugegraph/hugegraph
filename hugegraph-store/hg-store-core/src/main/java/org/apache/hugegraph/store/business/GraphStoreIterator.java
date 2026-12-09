@@ -122,8 +122,9 @@ public class GraphStoreIterator<T> extends AbstractSelectIterator
                             Map.of("element", new ScriptElementView(
                                     "", "", Map.of()))));
                 } catch (Exception error) {
-                    this.iter.close();
-                    throw new IllegalArgumentException("Invalid Store filter condition", error);
+                    IllegalArgumentException failure = new IllegalArgumentException("Invalid Store filter condition", error);
+                    this.closeAfterFailure(failure);
+                    throw failure;
                 }
                 return;
             }
@@ -148,7 +149,7 @@ public class GraphStoreIterator<T> extends AbstractSelectIterator
                 if (Thread.currentThread().isInterrupted()) {
                     IllegalStateException error = new IllegalStateException("Store scan cancelled");
                     this.stopCause = error;
-                    this.iter.close();
+                    this.closeAfterFailure(error);
                     throw error;
                 }
                 RocksDBSession.BackendColumn next = this.iter.next();
@@ -184,21 +185,15 @@ public class GraphStoreIterator<T> extends AbstractSelectIterator
                 } catch (ScriptException | MissingMethodException se) {
                     stopCause = se;
                     if (this.policyEngine != null) {
-                        this.iter.close();
-                        throw new IllegalStateException("Store filter evaluation failed", se);
+                        throw this.filterFailure(se);
                     }
                     log.error("get next with error which cause to stop:", se);
                     return false;
                 } catch (AssertionError error) {
-                    IllegalStateException failure = new IllegalStateException("Store filter evaluation failed", error);
-                    this.stopCause = failure;
-                    this.iter.close();
-                    throw failure;
+                    throw this.filterFailure(error);
                 } catch (Exception e) {
                     if (this.policyEngine != null) {
-                        this.stopCause = e;
-                        this.iter.close();
-                        throw new IllegalStateException("Store filter evaluation failed", e);
+                        throw this.filterFailure(e);
                     }
                     log.error("get next with error:", e);
                 }
@@ -207,6 +202,23 @@ public class GraphStoreIterator<T> extends AbstractSelectIterator
             return true;
         }
         return false;
+    }
+
+    private IllegalStateException filterFailure(Throwable cause) {
+        IllegalStateException failure = new IllegalStateException("Store filter evaluation failed", cause);
+        this.stopCause = cause instanceof Exception ? (Exception) cause : failure;
+        this.closeAfterFailure(failure);
+        return failure;
+    }
+
+    private void closeAfterFailure(Throwable failure) {
+        try {
+            this.iter.close();
+        } catch (RuntimeException | Error closeFailure) {
+            if (closeFailure != failure && closeFailure != failure.getCause()) {
+                failure.addSuppressed(closeFailure);
+            }
+        }
     }
 
     private static ScriptElementView policyView(BaseElement element) {

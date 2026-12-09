@@ -26,9 +26,10 @@ jobs:
       HEAD_BRANCH_NAME: ${{ github.head_ref }}
       BASE_BRANCH_NAME: ${{ github.base_ref }}
       TARGET_BRANCH_NAME: ${{ github.base_ref != '' && github.base_ref || github.ref_name }}
-      # Include the script-policy validation branch in the full compatibility run.
+      # Run full compatibility on scheduled builds and validation branches.
       RUN_TINKERPOP_TESTS: >-
         ${{
+          github.event_name == 'schedule' ||
           github.head_ref == 'task/groovy-policy-asf-master' ||
           startsWith(github.ref_name, 'release-') ||
           startsWith(github.ref_name, 'test-') ||
@@ -46,7 +47,22 @@ jobs:
       fail-fast: false
       matrix:
         JAVA_VERSION: ${{ fromJSON(inputs.java-versions) }}
-        SCRIPT_SECURITY_MODE: ${{ fromJSON((inputs.backend == 'memory' || inputs.backend == 'rocksdb') && github.head_ref == 'task/groovy-policy-asf-master' && '["legacy","policy"]' || '["legacy"]') }}
+        SCRIPT_SECURITY_MODE: >-
+          ${{ fromJSON(
+            (inputs.backend == 'memory' || inputs.backend == 'rocksdb') && (
+              github.event_name == 'schedule' ||
+              github.head_ref == 'task/groovy-policy-asf-master' ||
+              startsWith(github.ref_name, 'release-') ||
+              startsWith(github.ref_name, 'test-') ||
+              startsWith(github.ref_name, 'tinkerpop-') ||
+              startsWith(github.head_ref, 'release-') ||
+              startsWith(github.head_ref, 'test-') ||
+              startsWith(github.head_ref, 'tinkerpop-') ||
+              startsWith(github.base_ref, 'release-') ||
+              startsWith(github.base_ref, 'test-') ||
+              startsWith(github.base_ref, 'tinkerpop-')
+            ) && '["legacy","policy"]' || '["legacy"]'
+          ) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

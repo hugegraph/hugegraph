@@ -169,7 +169,13 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
             if (this.session) {
                 pending = new PendingSession(bindings, isolated, context.getBindings(ScriptContext.ENGINE_SCOPE));
             }
-            Object result = script.run();
+            Long previousDeadline = ScriptExecutionBudget.enter(deadline);
+            Object result;
+            try {
+                result = script.run();
+            } finally {
+                ScriptExecutionBudget.exit(previousDeadline);
+            }
             if (pending != null) {
                 pending.result = result;
             }
@@ -512,6 +518,9 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
                            "org.apache.tinkerpop.gremlin.structure.Edge",
                            "org.apache.tinkerpop.gremlin.structure.VertexProperty",
                            "org.apache.tinkerpop.gremlin.structure.Direction");
+        if (this.profile != ScriptExecutionProfile.STORE_FILTER) {
+            imports.addImports(ScriptMethodPolicy.HUGEGRAPH_TEXT);
+        }
         imports.addStaticStars("org.apache.tinkerpop.gremlin.process.traversal.P",
                                "org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__",
                                "org.apache.tinkerpop.gremlin.process.traversal.Order",
@@ -554,18 +563,14 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
     }
 
     @Override
-    public CompiledScript compile(String source) {
-        return new CompiledScript() {
-            @Override
-            public Object eval(ScriptContext context) throws ScriptException {
-                return PolicyScriptEngine.this.eval(source, context);
-            }
-
-            @Override
-            public ScriptEngine getEngine() {
-                return PolicyScriptEngine.this;
-            }
-        };
+    public CompiledScript compile(String source) throws ScriptException {
+        Bindings bindings = new SimpleBindings();
+        Bindings globals = this.getBindings(ScriptContext.GLOBAL_SCOPE);
+        if (globals != null) {
+            bindings.putAll(globals);
+        }
+        bindings.putAll(this.getBindings(ScriptContext.ENGINE_SCOPE));
+        return this.compile(source, bindings);
     }
 
     @Override

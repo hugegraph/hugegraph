@@ -41,12 +41,14 @@ import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.tinkerpop.gremlin.driver.Client;
 import org.apache.tinkerpop.gremlin.driver.Cluster;
+import org.apache.tinkerpop.gremlin.driver.RequestOptions;
 import org.apache.tinkerpop.gremlin.driver.exception.ResponseException;
 import org.apache.tinkerpop.gremlin.driver.remote.DriverRemoteConnection;
 import org.apache.tinkerpop.gremlin.groovy.jsr223.GremlinGroovyScriptEngine;
 import org.apache.tinkerpop.gremlin.process.traversal.AnonymousTraversalSource;
 import org.apache.tinkerpop.gremlin.process.traversal.Bytecode;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
+import org.apache.tinkerpop.gremlin.process.traversal.util.TraversalMetrics;
 import org.apache.tinkerpop.gremlin.server.Settings;
 import org.apache.tinkerpop.gremlin.structure.util.empty.EmptyGraph;
 import org.apache.tinkerpop.gremlin.util.MessageSerializer;
@@ -151,6 +153,9 @@ public final class PolicyServerModeProbe {
                     throw new AssertionError("WebSocket policy state");
                 }
                 if (mode.policyEnabled()) {
+                    RequestOptions aliases = RequestOptions.build().addAlias("g", "g").create();
+                    Assert.assertTrue(client.submit("g.V().profile()", aliases).all()
+                            .get(10, TimeUnit.SECONDS).get(0).getObject() instanceof TraversalMetrics);
                     RequestMessage cypher = RequestMessage.build("eval").processor("cypher")
                             .addArg("gremlin", "RETURN 1 AS value")
                             .addArg("aliases", Map.of("g", "g")).create();

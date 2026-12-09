@@ -316,6 +316,15 @@ public final class ScriptBindings {
         }
     }
 
+    static final class UnsupportedStoredValue extends IllegalArgumentException {
+
+        private static final long serialVersionUID = 1L;
+
+        UnsupportedStoredValue(String reason) {
+            super(denied(reason).getMessage());
+        }
+    }
+
     private static final class Budget {
 
         private final boolean views;
@@ -338,6 +347,10 @@ public final class ScriptBindings {
             this.views = views;
             this.materialize = materialize;
             this.bounded = bounded;
+        }
+
+        private IllegalArgumentException unsupported(String reason) {
+            return this.bounded ? denied(reason) : new UnsupportedStoredValue(reason);
         }
 
         private boolean allowsView(Object value) {
@@ -405,7 +418,7 @@ public final class ScriptBindings {
                 if (value instanceof Map) {
                     if (!MAP_TYPES.contains(value.getClass().getName()) || value.getClass().getClassLoader() != null) {
                         if (!this.allowsView(value) && !isJsonMap(value)) {
-                            throw denied("custom map implementation");
+                            throw this.unsupported("custom map implementation");
                         }
                     }
                     Map<Object, Object> map = this.materialize ? new LinkedHashMap<>() : null;
@@ -414,7 +427,7 @@ public final class ScriptBindings {
                         Object key = item.getKey();
                         if (key == null || (!isScalar(key.getClass()) &&
                                             key.getClass() != org.codehaus.groovy.runtime.GStringImpl.class)) {
-                            throw denied("non-scalar map key");
+                            throw this.unsupported("non-scalar map key");
                         }
                         Object copiedKey = this.copy(key, depth + 1);
                         Object copiedValue = this.copy(item.getValue(), depth + 1);
@@ -432,7 +445,7 @@ public final class ScriptBindings {
                         if (!COLLECTION_TYPES.contains(value.getClass().getName()) ||
                             value.getClass().getClassLoader() != null) {
                             if (!this.allowsView(value)) {
-                                throw denied("custom collection implementation");
+                                throw this.unsupported("custom collection implementation");
                             }
                         }
                         for (Object item : (Collection<?>) value) {
@@ -446,7 +459,7 @@ public final class ScriptBindings {
                         Class<?> component = value.getClass().getComponentType();
                         if (!component.isPrimitive() && component != Object.class &&
                             !isScalar(component) && component != Date.class) {
-                            throw denied("unsupported array component");
+                            throw this.unsupported("unsupported array component");
                         }
                         if (this.bounded && length > 4096 - this.nodes) {
                             throw denied("binding structure limit");
@@ -469,7 +482,7 @@ public final class ScriptBindings {
                     }
                     return this.materialize ? list : value;
                 }
-                throw denied("unsupported binding type");
+                throw this.unsupported("unsupported binding type");
             } finally {
                 this.active.remove(value);
             }

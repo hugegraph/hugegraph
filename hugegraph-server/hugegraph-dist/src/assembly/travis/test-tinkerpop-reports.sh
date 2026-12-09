@@ -80,26 +80,29 @@ for filename in ("server-tests.yml", "pd-store-ci.yml"):
         cases.extend([(prefix + "validation", "", "", True),
                       ("123/merge", prefix + "validation", "master", True),
                       ("123/merge", "feature", prefix + "validation", True)])
-    for ref, head, base, expected in cases:
-        github = SimpleNamespace(ref_name=ref, head_ref=head, base_ref=base)
+    cases = [(*case[:3], "pull_request" if case[1] else "push", case[3]) for case in cases]
+    cases.append(("master", "", "", "schedule", True))
+    for ref, head, base, event, expected in cases:
+        github = SimpleNamespace(ref_name=ref, head_ref=head, base_ref=base, event_name=event)
         actual = eval(expression, {"__builtins__": {}},
                       {"github": github, "startsWith": str.startswith})
         assert actual is expected, (filename, ref, head, base, actual)
-    matrix = re.search(r"SCRIPT_SECURITY_MODE: \$\{\{(.*?)\}\}", source).group(1)
-    matrix = matrix.replace("&&", "and").replace("||", "or")
-    for head, expected in (("task/groovy-policy-asf-master", ["legacy", "policy"]),
-                           ("ordinary-feature", ["legacy"])):
-        github = SimpleNamespace(head_ref=head)
+    matrix = re.search(r"SCRIPT_SECURITY_MODE: >-\s*\$\{\{(.*?)\}\}", source, re.S).group(1)
+    matrix = " ".join(matrix.split()).replace("&&", "and").replace("||", "or")
+    for ref, head, base, event, full in cases:
+        github = SimpleNamespace(ref_name=ref, head_ref=head, base_ref=base, event_name=event)
         for backend in ("memory", "rocksdb", "hbase"):
-            modes = ["legacy"] if filename == "server-tests.yml" and backend == "hbase" else expected
-            assert eval(matrix, {"__builtins__": {}},
-                        {"github": github, "inputs": SimpleNamespace(backend=backend),
-                         "fromJSON": json.loads}) == modes
+            enabled = full and (filename == "pd-store-ci.yml" or backend != "hbase")
+            expected = ["legacy", "policy"] if enabled else ["legacy"]
+            actual = eval(matrix, {"__builtins__": {}},
+                          {"github": github, "inputs": SimpleNamespace(backend=backend),
+                           "startsWith": str.startswith, "fromJSON": json.loads})
+            assert actual == expected, (filename, ref, head, base, backend, actual)
     steps = source.split("\n      - name: ")
     for step in steps:
         if step.startswith("Run TinkerPop "):
             assert "JAVA_TOOL_OPTIONS: -Dhugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}" in step
-print("PASS: TP branch gates include script-policy validation and exclude ordinary upgrades")
+print("PASS: TP gates include scheduled and validation runs and exclude ordinary upgrades")
 PYBRANCH
 
 cd "$TEST_DIR"

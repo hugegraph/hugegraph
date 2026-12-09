@@ -381,6 +381,12 @@ public class EdgeLabelBuilder extends AbstractBuilder
     }
 
     @Override
+    public EdgeLabel.Builder asGeneral() {
+        this.edgeLabelType = EdgeLabelType.GENERAL;
+        return this;
+    }
+
+    @Override
     public EdgeLabel.Builder withBase(String fatherLabel) {
         // Check if fatherLabel is reasonable (if it exists or not)
         E.checkArgumentNotNull(fatherLabel, "When creating a subtype edgeLabel, " +

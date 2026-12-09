@@ -45,6 +45,8 @@ import org.codehaus.groovy.transform.stc.ExtensionMethodNode;
 /** Exact declaring type, method name and parameter types for this dependency version. */
 public final class ScriptMethodPolicy {
 
+    static final String HUGEGRAPH_TEXT = "org.apache.hugegraph.traversal.optimize.Text";
+
     public static final Set<String> TRAVERSAL_STEPS = Set.of(
             "V", "E", "addV", "addE", "has", "hasId", "hasLabel", "hasKey", "hasValue",
             "hasNot", "is", "not", "and", "or", "filter", "map", "flatMap", "constant",
@@ -206,6 +208,7 @@ public final class ScriptMethodPolicy {
         this.allow(ScriptJobContext.class.getName(),
                    "setMinSaveInterval", "updateProgress", "progress");
         if (profile != ScriptExecutionProfile.STORE_FILTER) {
+            this.allowExact(HUGEGRAPH_TEXT, "contains", String.class);
             this.allow("org.apache.hugegraph.HugeGraph", "schema");
             this.allow("org.apache.hugegraph.schema.SchemaManager", "propertyKey", "vertexLabel",
                        "edgeLabel", "indexLabel");
@@ -220,6 +223,10 @@ public final class ScriptMethodPolicy {
                            "secondary", "range", "search", "shard", "unique", "ifNotExist", "create",
                            "append", "eliminate", "remove", "userdata", "ttl", "ttlStartTime");
             }
+            this.allow("org.apache.hugegraph.struct.schema.PropertyKey$Builder",
+                       "calcMax", "calcMin", "calcSum", "calcOld", "calcSet", "calcList");
+            this.allow("org.apache.hugegraph.struct.schema.EdgeLabel$Builder", "asBase", "withBase", "asGeneral");
+            this.allowExact("org.apache.hugegraph.struct.schema.IndexLabel$Builder", "rebuild", boolean.class);
         }
         this.verifyManifest(profile);
     }

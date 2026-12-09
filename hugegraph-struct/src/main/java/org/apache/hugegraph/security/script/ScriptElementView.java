@@ -18,7 +18,10 @@
 package org.apache.hugegraph.security.script;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 /** Read-only Store filter data, with no reference to the backing element. */
 public final class ScriptElementView {
@@ -27,18 +30,28 @@ public final class ScriptElementView {
     private final String label;
     private final Map<String, Object> properties;
     private final Map<Long, String> propertyNames;
+    private final Set<String> unsupportedProperties;
 
-    @SuppressWarnings("unchecked")
     public ScriptElementView(String id, String label, Map<String, Object> properties) {
         this(id, label, properties, Collections.emptyMap());
     }
 
-    @SuppressWarnings("unchecked")
     public ScriptElementView(String id, String label, Map<String, Object> properties, Map<Long, String> propertyNames) {
         this.propertyNames = Map.copyOf(propertyNames);
         this.id = id;
         this.label = label;
-        this.properties = Collections.unmodifiableMap((Map<String, Object>) ScriptBindings.storedData(properties));
+        Map<String, Object> visible = new LinkedHashMap<>();
+        Set<String> unsupported = new LinkedHashSet<>();
+        properties.forEach((key, value) -> {
+            try {
+                visible.put(key, ScriptBindings.storedData(value));
+            } catch (ScriptBindings.UnsupportedStoredValue ignored) {
+                // Remember the key only. The backing object never reaches the script.
+                unsupported.add(key);
+            }
+        });
+        this.properties = Collections.unmodifiableMap(visible);
+        this.unsupportedProperties = Collections.unmodifiableSet(unsupported);
     }
 
     public String id() {
@@ -50,6 +63,9 @@ public final class ScriptElementView {
     }
 
     public Object property(String key) {
+        if (this.unsupportedProperties.contains(key)) {
+            throw new IllegalArgumentException("SCRIPT_BINDING_DENIED: unsupported stored property");
+        }
         return this.properties.get(key);
     }
 
@@ -58,11 +74,11 @@ public final class ScriptElementView {
     }
 
     public Object getPropertyValue(long key) {
-        return this.properties.get(this.propertyNames.get(key));
+        return this.property(this.propertyNames.get(key));
     }
 
     public PropertyValue getProperty(String key) {
-        return this.properties.containsKey(key) ? new PropertyValue(this.properties.get(key)) : null;
+        return this.hasProperty(key) ? new PropertyValue(this.property(key)) : null;
     }
 
     public PropertyValue getProperty(long key) {
@@ -70,11 +86,11 @@ public final class ScriptElementView {
     }
 
     public boolean hasProperty(String key) {
-        return this.properties.containsKey(key);
+        return this.properties.containsKey(key) || this.unsupportedProperties.contains(key);
     }
 
     public boolean hasProperty(long key) {
-        return this.properties.containsKey(this.propertyNames.get(key));
+        return this.hasProperty(this.propertyNames.get(key));
     }
 
     public static final class PropertyValue {

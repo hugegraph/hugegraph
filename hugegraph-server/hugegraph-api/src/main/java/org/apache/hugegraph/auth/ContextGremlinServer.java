@@ -90,6 +90,7 @@ public class ContextGremlinServer extends GremlinServer {
                      System.getSecurityManager().getClass().getName());
         }
         this.policySettings = settings;
+        this.authGraphs = this.policyManager != null && requiresAuthGraph(settings);
         this.eventHub = eventHub;
         this.listenChanges();
     }
@@ -146,7 +147,7 @@ public class ContextGremlinServer extends GremlinServer {
 
     /** Host graphs must preserve the deployment's authorization boundary. */
     public static void validatePolicyBinding(Object value, Settings settings) {
-        if (AllowAllAuthenticator.class.getName().equals(settings.authentication.authenticator)) {
+        if (!requiresAuthGraph(settings)) {
             return;
         }
         if (value instanceof TraversalSource &&
@@ -159,8 +160,15 @@ public class ContextGremlinServer extends GremlinServer {
         }
     }
 
+    private static boolean requiresAuthGraph(Settings settings) {
+        return !AllowAllAuthenticator.class.getName().equals(settings.authentication.authenticator);
+    }
+
     @Override
     public synchronized CompletableFuture<Void> stop() {
+        // TinkerPop creates a shutdown thread that inherits the caller's graph context.
+        boolean authorizedGraphs = this.policyManager != null && this.authGraphs;
+        Context previous = authorizedGraphs ? HugeGraphAuthProxy.setContext(Context.admin()) : null;
         try {
             return super.stop().whenComplete((value, error) -> {
                 if (this.policyManager != null) {
@@ -169,40 +177,56 @@ public class ContextGremlinServer extends GremlinServer {
                 PolicyScriptEngines.close();
             });
         } finally {
+            if (authorizedGraphs) {
+                HugeGraphAuthProxy.setContext(previous);
+            }
             this.unlistenChanges();
         }
     }
 
-    public void injectAuthGraph() {
+    public synchronized void injectAuthGraph() {
         this.authGraphs = true;
         GraphManager manager = this.getServerGremlinExecutor()
                                    .getGraphManager();
         for (String name : manager.getGraphNames()) {
             Graph graph = manager.getGraph(name);
-            graph = new HugeGraphAuthProxy((HugeGraph) graph);
+            graph = this.authorizedGraph(graph);
             manager.putGraph(name, graph);
             if (this.policyManager != null) {
-                manager.putTraversalSource(G_PREFIX + name, graph.traversal());
-                this.bindPolicyGraph(name, graph, graph.traversal());
+                GraphTraversalSource g = graph.traversal();
+                manager.putTraversalSource(G_PREFIX + name, g);
+                this.bindPolicyGraph(name, graph, g);
             }
         }
     }
 
-    public void injectTraversalSource() {
+    public synchronized void injectTraversalSource() {
         GraphManager manager = this.getServerGremlinExecutor()
                                    .getGraphManager();
         for (String graph : manager.getGraphNames()) {
-            GraphTraversalSource g = manager.getGraph(graph).traversal();
             String gName = G_PREFIX + graph;
             if (manager.getTraversalSource(gName) != null) {
                 throw new HugeException(
                         "Found existing name '%s' in global bindings, " +
                         "it may lead to gremlin query error.", gName);
             }
-            // Add a traversal source for all graphs with customed rule.
+            Graph original = manager.getGraph(graph);
+            Graph registered = this.authorizedGraph(original);
+            GraphTraversalSource g = registered.traversal();
+            if (registered != original) {
+                manager.putGraph(graph, registered);
+            }
+            // Add a traversal source for each configured graph.
             manager.putTraversalSource(gName, g);
-            this.bindPolicyGraph(graph, manager.getGraph(graph), g);
+            this.bindPolicyGraph(graph, registered, g);
         }
+    }
+
+    private Graph authorizedGraph(Graph graph) {
+        if (this.authGraphs && graph instanceof HugeGraph && !(graph instanceof HugeGraphAuthProxy)) {
+            return new HugeGraphAuthProxy((HugeGraph) graph);
+        }
+        return graph;
     }
 
     private synchronized void injectGraph(HugeGraph graph) {
@@ -212,21 +236,21 @@ public class ContextGremlinServer extends GremlinServer {
         GremlinExecutor executor = this.getServerGremlinExecutor()
                                        .getGremlinExecutor();
 
-        if (this.policyManager != null && this.authGraphs && !(graph instanceof HugeGraphAuthProxy)) {
-            graph = new HugeGraphAuthProxy(graph);
-        }
+        Graph registered = graph;
         if (this.policyManager != null) {
-            validatePolicyBinding(graph, this.policySettings);
+            Graph existing = manager.getGraph(name);
+            registered = sameOriginGraph(existing, graph) ? existing : this.authorizedGraph(graph);
+            validatePolicyBinding(registered, this.policySettings);
         }
-        manager.putGraph(name, graph);
+        manager.putGraph(name, registered);
 
         GraphTraversalSource g = manager.getGraph(name).traversal();
         manager.putTraversalSource(G_PREFIX + name, g);
 
         Whitebox.invoke(executor, "globalBindings",
                         new Class<?>[]{String.class, Object.class},
-                        "put", name, graph);
-        this.bindPolicyGraph(name, graph, g);
+                        "put", name, registered);
+        this.bindPolicyGraph(name, registered, g);
     }
 
     private synchronized void removeGraph(HugeGraph graph) {
@@ -247,8 +271,17 @@ public class ContextGremlinServer extends GremlinServer {
                             new Class<?>[]{Object.class},
                             "remove", name);
             this.unbindPolicyGraph(name);
-            if (manager.getGraph(name) != null) {
-                manager.removeGraph(name);
+            if (registered != null) {
+                // GraphManager also closes the graph on this trusted lifecycle event.
+                boolean authorizeClose = this.policyManager != null && registered instanceof HugeGraphAuthProxy;
+                Context previous = authorizeClose ? HugeGraphAuthProxy.setContext(Context.admin()) : null;
+                try {
+                    manager.removeGraph(name);
+                } finally {
+                    if (authorizeClose) {
+                        HugeGraphAuthProxy.setContext(previous);
+                    }
+                }
             }
         } catch (Exception e) {
             throw new HugeException("Failed to remove graph '%s' from " +

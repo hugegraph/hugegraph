@@ -43,6 +43,7 @@ import org.apache.hugegraph.auth.PolicyGremlinScriptEngineManager;
 import org.apache.hugegraph.auth.RolePermission;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.core.GraphManager;
+import org.apache.hugegraph.dist.HugeGremlinServer;
 import org.apache.hugegraph.dist.RegisterUtil;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.id.IdGenerator;
@@ -64,6 +65,7 @@ import org.apache.tinkerpop.gremlin.driver.Cluster;
 import org.apache.tinkerpop.gremlin.driver.RequestOptions;
 import org.apache.tinkerpop.gremlin.groovy.jsr223.GremlinGroovyScriptEngine;
 import org.apache.tinkerpop.gremlin.process.traversal.GraphOp;
+import org.apache.tinkerpop.gremlin.server.GremlinServer;
 import org.apache.tinkerpop.gremlin.server.Settings;
 import org.apache.tinkerpop.gremlin.structure.Graph;
 import org.apache.tinkerpop.gremlin.util.message.RequestMessage;
@@ -114,6 +116,15 @@ public final class PolicyGraphModeProbe {
                 Assert.assertNotNull(engine.eval("g.V().properties('name').next()", results));
                 Assert.assertNotNull(engine.eval("g.V().id().next()", results));
                 Assert.assertNotNull(engine.eval("g.V().profile().next()", results));
+                if (backend.equals("rocksdb")) {
+                    graph.schema().indexLabel("personByName").onV("person").by("name").search().create();
+                    graph.tx().commit();
+                    Assert.assertEquals(1L, engine.eval(
+                            "g.V().hasLabel('person').has('name', Text.contains('alice')).count().next()", results));
+                }
+                ScriptException deniedTextMethod = Assert.assertThrows(ScriptException.class,
+                        () -> engine.compile("Text.uuid('00000000-0000-0000-0000-000000000000')", results));
+                Assert.assertTrue(deniedTextMethod.getMessage().contains("SCRIPT_METHOD_DENIED"));
                 Object explanation = graph.traversal().V().explain();
                 Assert.assertSame(explanation, PolicyScriptEngines.prepareResult(explanation,
                         ScriptExecutionBudget.deadline()));
@@ -123,6 +134,13 @@ public final class PolicyGraphModeProbe {
                 Assert.assertThrows(ScriptException.class, () -> engine.eval("graph.schema()",
                         new SimpleBindings(Map.of("graph", graph))));
                 SimpleBindings schemaBindings = new SimpleBindings(Map.of("graph", graph));
+                Assert.assertEquals(true, engine.eval(
+                        "def schema = graph.schema(); " +
+                        "schema.propertyKey('export_total').asLong().calcSum().create(); " +
+                        "schema.edgeLabel('export_link').asGeneral().link('person', 'person').create(); " +
+                        "schema.indexLabel('export_index').onV('person').by('name')" +
+                        ".secondary().rebuild(false).create(); true", schemaBindings));
+                Assert.assertTrue(graph.schema().getEdgeLabel("export_link").general());
                 for (String source : List.of("graph.schema().vertexLabel('boundary')",
                         "[builder: graph.schema().vertexLabel('boundary')]",
                         "graph.schema().vertexLabel('boundary').userdata('payload', graph); 1",
@@ -212,6 +230,7 @@ public final class PolicyGraphModeProbe {
             Assert.assertFalse(worker.isAlive());
             Assert.assertNotNull(denied.get());
             verifyDynamicGraphDrop(graph);
+            verifyAuthenticatedStartup(directory);
             System.out.println("GRAPH_POLICY_VERIFIED " +
                                ScriptPolicyRuntime.mode().configValue() +
                                " manager=" + (System.getSecurityManager() == null ?
@@ -243,6 +262,65 @@ public final class PolicyGraphModeProbe {
         Assert.assertFalse(worker.isAlive());
         if (failure.get() != null) {
             throw new AssertionError("Task worker failed", failure.get());
+        }
+    }
+
+    private static void verifyAuthenticatedStartup(Path directory) throws Exception {
+        Path configs = Files.createDirectory(directory.resolve("authenticated-graphs"));
+        Path graphConfig = Files.writeString(configs.resolve("auth_start.properties"), """
+                gremlin.graph=org.apache.hugegraph.HugeFactory
+                backend=memory
+                serializer=text
+                store=auth_start
+                """);
+        Path tokens = Files.writeString(directory.resolve("tokens.properties"),
+                "graphs=" + configs + "\nauth.graph_store=auth_start\n");
+        Path gremlin = Files.writeString(directory.resolve("authenticated-gremlin.yaml"), """
+                host: 127.0.0.1
+                port: 0
+                gremlinPool: 1
+                threadPoolBoss: 1
+                threadPoolWorker: 1
+                channelizer: org.apache.tinkerpop.gremlin.server.channel.WsAndHttpChannelizer
+                graphs: { auth_start: '%s' }
+                scriptEngines: { gremlin-groovy: {} }
+                authentication:
+                  authenticator: org.apache.hugegraph.auth.StandardAuthenticator
+                  config: { tokens: '%s' }
+                """.formatted(graphConfig, tokens));
+        EventHub hub = new EventHub("script-policy-auth-startup");
+        GremlinServer server = HugeGremlinServer.prepare(gremlin.toString(), null, hub);
+        HugeGraph original = HugeFactory.open(graphConfig.toString());
+        BaseConfiguration dynamicConfig = new BaseConfiguration();
+        dynamicConfig.setProperty("backend", "memory");
+        dynamicConfig.setProperty("serializer", "text");
+        dynamicConfig.setProperty("store", "auth_dynamic");
+        try (HugeGraph dynamic = HugeFactory.open(dynamicConfig)) {
+            dynamic.initBackend();
+            dynamic.serverStarted(null);
+            var manager = server.getServerGremlinExecutor().getGraphManager();
+            Graph configured = manager.getGraph("auth_start");
+            Assert.assertTrue(configured instanceof HugeGraphAuthProxy);
+            Assert.assertSame(configured, manager.getTraversalSource("__g_auth_start").getGraph());
+            hub.notify(Events.GRAPH_CREATE, dynamic).get(10, TimeUnit.SECONDS);
+            String name = dynamic.spaceGraphName();
+            Graph added = manager.getGraph(name);
+            Assert.assertTrue(added instanceof HugeGraphAuthProxy);
+            Assert.assertSame(added, manager.getTraversalSource("__g_" + name).getGraph());
+            HugeGremlinServer.startPrepared(server);
+            if (dynamic.tx().isOpen()) {
+                dynamic.tx().close();
+            }
+            hub.notify(Events.GRAPH_DROP, dynamic).get(10, TimeUnit.SECONDS);
+            Assert.assertNull(manager.getGraph(name));
+            Assert.assertTrue("Removed graph should close", dynamic.closed());
+        } finally {
+            if (original.tx().isOpen()) {
+                original.tx().close();
+            }
+            HugeGraphAuthProxy.resetContext();
+            server.stop().get(20, TimeUnit.SECONDS);
+            Assert.assertTrue("Configured graph should close on server shutdown", original.closed());
         }
     }
 

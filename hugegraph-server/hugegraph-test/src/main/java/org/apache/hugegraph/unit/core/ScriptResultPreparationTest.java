@@ -31,14 +31,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.script.Bindings;
 import javax.script.ScriptException;
+import javax.script.SimpleBindings;
 
 import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.memory.consumer.impl.property.HugeEdgePropertyOffHeap;
+import org.apache.hugegraph.memory.consumer.impl.property.HugeVertexPropertyOffHeap;
 import org.apache.hugegraph.security.script.PolicyScriptEngine;
 import org.apache.hugegraph.security.script.ScriptExecutionBudget;
 import org.apache.hugegraph.security.script.ScriptExecutionProfile;
 import org.apache.hugegraph.util.Blob;
 import org.apache.tinkerpop.gremlin.process.traversal.Order;
 import org.apache.tinkerpop.gremlin.process.traversal.Path;
+import org.apache.tinkerpop.gremlin.process.traversal.Traversal;
+import org.apache.tinkerpop.gremlin.process.traversal.util.TraversalMetrics;
 import org.apache.tinkerpop.gremlin.process.traversal.step.sideEffect.InjectStep;
 import org.apache.tinkerpop.gremlin.process.traversal.step.util.MutablePath;
 import org.apache.tinkerpop.gremlin.process.traversal.util.DefaultTraversal;
@@ -52,8 +57,38 @@ import org.apache.tinkerpop.gremlin.tinkergraph.structure.TinkerFactory;
 import org.apache.tinkerpop.gremlin.tinkergraph.structure.TinkerGraph;
 import org.junit.Assert;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 public class ScriptResultPreparationTest {
+
+    @Test
+    public void testReturnedProfileKeepsFinalStep() throws Exception {
+        try (TinkerGraph graph = TinkerFactory.createModern();
+             PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY)) {
+            Bindings bindings = new SimpleBindings(Map.of("g", graph.traversal()));
+            for (String script : List.of("g.V().profile()", "def t = g.V(); t.profile()")) {
+                try (Traversal<?, ?> result = (Traversal<?, ?>) engine.eval(script, bindings)) {
+                    Assert.assertTrue(result.next() instanceof TraversalMetrics);
+                    Assert.assertFalse(result.hasNext());
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testExactOffHeapPropertyTypesAreAccepted() throws Exception {
+        HugeVertexPropertyOffHeap<?> vertex = Mockito.mock(HugeVertexPropertyOffHeap.class);
+        HugeEdgePropertyOffHeap<?> edge = Mockito.mock(HugeEdgePropertyOffHeap.class);
+        Mockito.when(vertex.isPresent()).thenReturn(true);
+        Mockito.when(edge.isPresent()).thenReturn(true);
+        Mockito.when(vertex.id()).thenReturn(IdGenerator.of(1L));
+        Mockito.when(vertex.label()).thenReturn("name");
+        Mockito.when(vertex.key()).thenReturn("name");
+        Mockito.when(edge.key()).thenReturn("name");
+        Object prepared = resultMethod("prepare", Object.class, long.class)
+                .invoke(null, List.of(vertex, edge), ScriptExecutionBudget.deadline());
+        Assert.assertEquals(List.of(vertex, edge), prepared);
+    }
 
     @Test
     public void testExpiredPreparationClosesUnownedIterator() throws Exception {

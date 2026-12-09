@@ -21,11 +21,28 @@ public final class ScriptExecutionBudget {
 
     public static final long TIMEOUT_MILLIS = 30000L;
 
+    private static final ThreadLocal<Long> CURRENT_DEADLINE = new ThreadLocal<>();
+
     private ScriptExecutionBudget() {
     }
 
     public static long deadline() {
-        return System.nanoTime() + TIMEOUT_MILLIS * 1000000L;
+        Long current = CURRENT_DEADLINE.get();
+        return current == null ? System.nanoTime() + TIMEOUT_MILLIS * 1000000L : current;
+    }
+
+    static Long enter(long deadline) {
+        Long previous = CURRENT_DEADLINE.get();
+        CURRENT_DEADLINE.set(deadline);
+        return previous;
+    }
+
+    static void exit(Long previous) {
+        if (previous == null) {
+            CURRENT_DEADLINE.remove();
+        } else {
+            CURRENT_DEADLINE.set(previous);
+        }
     }
 
     public static void check(long deadline) {

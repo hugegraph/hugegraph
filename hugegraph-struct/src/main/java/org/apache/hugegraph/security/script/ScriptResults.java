@@ -45,6 +45,7 @@ import org.apache.tinkerpop.gremlin.process.traversal.TraversalSideEffects;
 import org.apache.tinkerpop.gremlin.process.traversal.TraversalSource;
 import org.apache.tinkerpop.gremlin.process.traversal.Traverser;
 import org.apache.tinkerpop.gremlin.process.traversal.step.sideEffect.LambdaSideEffectStep;
+import org.apache.tinkerpop.gremlin.process.traversal.step.sideEffect.ProfileSideEffectStep;
 import org.apache.tinkerpop.gremlin.process.traversal.step.util.AbstractStep;
 import org.apache.tinkerpop.gremlin.process.traversal.util.DefaultTraversal;
 import org.apache.tinkerpop.gremlin.process.traversal.util.DefaultTraversalSideEffects;
@@ -67,6 +68,8 @@ import groovy.lang.Script;
 
 final class ScriptResults {
 
+    private static final String OFF_HEAP_VERTEX_PROPERTY =
+            "org.apache.hugegraph.memory.consumer.impl.property.HugeVertexPropertyOffHeap";
     private static final Set<Class<?>> RESULT_TYPES = resultTypes();
 
     private ScriptResults() {
@@ -82,6 +85,8 @@ final class ScriptResults {
                 "org.apache.hugegraph.structure.HugeEdge",
                 "org.apache.hugegraph.structure.HugeVertexProperty",
                 "org.apache.hugegraph.structure.HugeEdgeProperty",
+                OFF_HEAP_VERTEX_PROPERTY,
+                "org.apache.hugegraph.memory.consumer.impl.property.HugeEdgePropertyOffHeap",
                 "org.apache.tinkerpop.gremlin.tinkergraph.structure.TinkerVertex",
                 "org.apache.tinkerpop.gremlin.tinkergraph.structure.TinkerEdge",
                 "org.apache.tinkerpop.gremlin.tinkergraph.structure.TinkerVertexProperty",
@@ -140,7 +145,9 @@ final class ScriptResults {
     private static Iterator<? extends Property<?>> properties(Element element) {
         // HugeGraph does not support vertex meta-properties; its implementation throws
         // rather than returning an empty iterator. Other fixed providers retain their payload checks.
-        if (element.getClass().getName().equals("org.apache.hugegraph.structure.HugeVertexProperty")) {
+        String type = element.getClass().getName();
+        if (type.equals("org.apache.hugegraph.structure.HugeVertexProperty") ||
+            type.equals(OFF_HEAP_VERTEX_PROPERTY)) {
             return Collections.emptyIterator();
         }
         return element.properties();
@@ -162,7 +169,8 @@ final class ScriptResults {
         if (value instanceof Traversal.Admin) {
             Traversal.Admin<?, ?> traversal =
                     (Traversal.Admin<?, ?>) value;
-            if (traversal.isLocked()) {
+            // Keep profile()/cap() in their original position for TinkerPop verification.
+            if (traversal.isLocked() || traversal.getSteps().stream().anyMatch(ProfileSideEffectStep.class::isInstance)) {
                 DefaultTraversal<Object, Object> checked = new DefaultTraversal<>();
                 traversal.getGraph().ifPresent(checked::setGraph);
                 checked.setSideEffects(traversal.getSideEffects());

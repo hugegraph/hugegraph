@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.store.core;
 
+import java.awt.Point;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
@@ -78,6 +79,15 @@ public final class StorePolicyModeProbe {
                 Assert.assertThrows(IllegalStateException.class, iterator::hasNext);
                 Assert.assertNotNull(iterator.getStopCause());
                 Assert.assertTrue(input.closed);
+            }
+            FakeRows failingClose = new FakeRows();
+            failingClose.closeFailure = new IllegalStateException("close failed");
+            try (GraphStoreIterator<?> iterator = iterator(failingClose, "1")) {
+                IllegalStateException failure = Assert.assertThrows(IllegalStateException.class, iterator::hasNext);
+                RuntimeException closeFailure = failingClose.closeFailure;
+                failingClose.closeFailure = null;
+                Assert.assertTrue(failure.getCause().getCause().getMessage().contains("condition must return Boolean"));
+                Assert.assertArrayEquals(new Throwable[]{closeFailure}, failure.getSuppressed());
             }
             verifyRealBinaryProperties();
             verifyRealBinaryCollectionProperties();
@@ -165,14 +175,18 @@ public final class StorePolicyModeProbe {
         name.dataType(DataType.TEXT);
         PropertyKey age = new PropertyKey(null, IdGenerator.of(2L), "age");
         age.dataType(DataType.INT);
+        PropertyKey object = new PropertyKey(null, IdGenerator.of(3L), "opaque");
+        object.dataType(DataType.OBJECT);
         VertexLabel person = new VertexLabel(null, IdGenerator.of(10L), "person");
         BaseVertex vertex = new BaseVertex(IdGenerator.of("v1"), person);
         vertex.addProperty(name, "alice");
         vertex.addProperty(age, 21);
+        vertex.addProperty(object, new Point(3, 5));
         HugeGraphSupplier graph = Mockito.mock(HugeGraphSupplier.class);
         Mockito.when(graph.vertexLabelOrNone(person.id())).thenReturn(person);
         Mockito.when(graph.propertyKey(name.id())).thenReturn(name);
         Mockito.when(graph.propertyKey(age.id())).thenReturn(age);
+        Mockito.when(graph.propertyKey(object.id())).thenReturn(object);
         BusinessHandlerImpl.setMockGraphSupplier(graph);
         BinaryElementSerializer serializer = new BinaryElementSerializer();
         // Server persists schema-based values, without transient type tags.
@@ -201,6 +215,14 @@ public final class StorePolicyModeProbe {
                 Assert.assertNull(iterator.getStopCause());
             }
             Assert.assertTrue(input.closed);
+        }
+        for (String condition : List.of("element.property('opaque') == null",
+                                       "element.getPropertyValue(3L) == null")) {
+            FakeRows input = new FakeRows(column.name, column.value);
+            try (GraphStoreIterator<?> iterator = new GraphStoreIterator<>(input, request(condition))) {
+                IllegalStateException denied = Assert.assertThrows(IllegalStateException.class, iterator::hasNext);
+                Assert.assertTrue(denied.getCause().getCause().getMessage().contains("unsupported stored property"));
+            }
         }
         FakeRows absent = new FakeRows(column.name, column.value);
         try (GraphStoreIterator<?> iterator = new GraphStoreIterator<>(absent, request(
@@ -255,6 +277,7 @@ public final class StorePolicyModeProbe {
     private static final class FakeRows implements ScanIterator {
         int read;
         boolean closed;
+        RuntimeException closeFailure;
         final byte[] name;
         final byte[] value;
 
@@ -287,6 +310,9 @@ public final class StorePolicyModeProbe {
         @Override
         public void close() {
             closed = true;
+            if (closeFailure != null) {
+                throw closeFailure;
+            }
         }
     }
 }

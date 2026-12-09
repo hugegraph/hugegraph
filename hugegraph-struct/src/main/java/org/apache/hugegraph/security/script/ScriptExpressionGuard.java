@@ -62,6 +62,7 @@ public final class ScriptExpressionGuard extends CompilationCustomizer {
             "org.apache.hugegraph.util.Blob",
             "org.apache.tinkerpop.gremlin.process.traversal.P",
             "org.apache.tinkerpop.gremlin.process.traversal.TextP",
+            ScriptMethodPolicy.HUGEGRAPH_TEXT,
             "org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__");
     private static final Set<String> ENUM_TYPES = Set.of(
             "org.apache.tinkerpop.gremlin.structure.T",

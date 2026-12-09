@@ -39,9 +39,10 @@ The framework's default serializers remain supported. Plugins that add wire type
 require an explicit policy review and code change.
 
 When authentication is configured, registered graphs and traversal-source origins
-must use `HugeGraphAuthProxy` and its traversal-source implementation, retaining
-both data permissions and the Gremlin EXECUTE check. Startup and graph registration
-through the server check this boundary. Request aliases, retained Session bindings and the final
+use `HugeGraphAuthProxy` and its traversal-source implementation, retaining both
+data permissions and the Gremlin EXECUTE check. Server wraps configured HugeGraph
+instances before registering traversal sources, and applies the same rule to
+graph creation events. Request aliases, retained Session bindings and the final
 Cypher graph selection are checked again, including Cypher's default-graph path.
 No-auth deployments can continue to use raw graphs.
 
@@ -53,6 +54,8 @@ rejects predicates that the trusted Cypher translator legitimately constructs.
 
 Results accept supported data containers, fixed HugeGraph/TinkerPop element and
 Path implementations, IDs, Date/OffsetDateTime/Blob values and traversal diagnostics.
+Results include the known HugeGraph off-heap property implementations.
+Returned `profile()` traversals keep their step order and are checked as consumed.
 Nested values, Path labels, element properties, edge endpoint identities and metric
 annotations remain checked; unsupported result implementations fail with
 `SCRIPT_RESULT_DENIED` before serialization.
@@ -130,7 +133,8 @@ formatter consumes it. This rendering uses the local text budget rather than
 the client-binding size quota.
 
 The execution deadline is cooperative: checks cover script loops, closures,
-bounded helper iterations and result consumption. These checks cannot forcibly
+bounded helper iterations and result consumption. Regex operations invoked
+during script evaluation share the evaluation deadline. These checks cannot forcibly
 interrupt every JDK or third-party call, and the individual operation limits do
 not cap the total heap retained by a request or multiple concurrent requests.
 Policy mode still requires deployment resource controls and isolation validation.
@@ -183,7 +187,8 @@ carry richer source state than the Bytecode data policy permits.
 SCHEMA and STORE_FILTER do not use this fast path. Legacy mode is unchanged.
 
 The grammar route uses Gremlin language syntax and TinkerPop's typed builders;
-explicit `compile()` retains Groovy syntax and static generic checks. Some
+explicit `compile()` checks Groovy syntax and types using the current engine
+and global bindings before returning the compiled script. Some
 Gremlin expressions accepted by `eval()` can therefore still be rejected when
 explicitly compiled.
 
@@ -222,6 +227,9 @@ requires a current reactor build; omit it for the normal build-and-check flow.
 ## Store scan lifecycle
 
 Store filters decode the same schema-based persisted rows as ordinary scans.
+They can test for the presence of an unsupported persisted property. Direct
+value access is denied, and `properties()` includes only values the policy can
+safely expose. Filters using other properties can still process the row.
 
 Closing a scan request stream signals a half-close. The server can still deliver
 results within the response credit already granted. Cancel the RPC to stop an
@@ -229,6 +237,10 @@ active filter. Filter failures terminate the response and release its iterator;
 the current Store lifecycle preserves the original failure and cleanup failures.
 
 ## Validation
+
+Full compatibility CI runs the TinkerPop Structure and Process suites in both
+modes for Memory, RocksDB and HStore in weekly scheduled runs and on
+`release-`, `test-` and `tinkerpop-` validation branches.
 
 Build the complete reactor with Java 17, then select the relevant policy tests:
 
