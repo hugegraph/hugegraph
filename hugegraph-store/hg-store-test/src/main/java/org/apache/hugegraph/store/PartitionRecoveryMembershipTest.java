@@ -20,6 +20,7 @@ package org.apache.hugegraph.store;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -46,9 +47,14 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.apache.hugegraph.pd.client.PDClient;
 import org.apache.hugegraph.pd.common.KVPair;
@@ -238,9 +244,136 @@ public class PartitionRecoveryMembershipTest {
 
         assertTrue(manager.hasPartition("graph", GROUP));
         assertTrue(manager.hasPartition("other-graph", GROUP));
+        assertTrue(manager.getPartitions() instanceof ConcurrentMap);
+        assertTrue(manager.getPartitions().get("graph") instanceof ConcurrentMap);
+        assertTrue(manager.getPartitions().get("other-graph") instanceof ConcurrentMap);
         verify(pd, times(1)).getShardGroupDirect(GROUP);
         verify(wrapper, times(1)).put(eq(GROUP), eq(MetadataKeyHelper.getShardGroupKey(GROUP)),
                                     any(byte[].class));
+    }
+
+    @Test
+    public void testRoutingKeepsLocalPartitionAcrossRootReplacement() throws Exception {
+        Partition local = new Partition(partition("graph"));
+        this.replaceTableOnGraphLookup(local);
+
+        assertSame(local, this.manager.findPartition("graph", GROUP));
+        assertNull(this.manager.getPartition("graph", GROUP));
+        verify(this.pd, never()).getPartitionByID("graph", GROUP);
+    }
+
+    @Test
+    public void testLeaderListReadsOnePartitionTableDuringRootReplacement() throws Exception {
+        Partition local = mock(Partition.class);
+        when(local.isLeader()).thenReturn(true);
+        this.replaceTableOnGraphLookup(local);
+
+        assertEquals(List.of(GROUP), this.manager.getLeaderPartitionIds("graph"));
+        assertTrue(this.manager.getLeaderPartitionIds("graph").isEmpty());
+    }
+
+    @Test
+    public void testPartitionListReadsOnePartitionTableDuringRootReplacement() throws Exception {
+        this.replaceTableOnGraphLookup(new Partition(partition("graph")));
+
+        assertEquals(List.of(GROUP), this.manager.getPartitionIds("graph"));
+        assertTrue(this.manager.getPartitionIds("graph").isEmpty());
+    }
+
+    @Test
+    public void testPartitionRemovalAndPdRefreshKeepDurableAndInMemoryRoutingConsistent()
+            throws Exception {
+        Partition local = new Partition(partition("graph"));
+        this.manager.getPartitions().put("graph", new ConcurrentHashMap<>(Map.of(GROUP, local)));
+        this.localGroup.set(group(SELF));
+
+        CountDownLatch deleting = new CountDownLatch(1);
+        CountDownLatch releaseDelete = new CountDownLatch(1);
+        CountDownLatch refreshing = new CountDownLatch(1);
+        AtomicReference<Thread> refreshThread = new AtomicReference<>();
+        AtomicBoolean onDisk = new AtomicBoolean(true);
+        byte[] key = MetadataKeyHelper.getPartitionKey("graph", GROUP);
+        doAnswer(call -> {
+            deleting.countDown();
+            assertTrue(releaseDelete.await(5, TimeUnit.SECONDS));
+            onDisk.set(false);
+            return null;
+        }).when(this.wrapper).delete(GROUP, key);
+        doAnswer(call -> {
+            onDisk.set(true);
+            return null;
+        }).when(this.wrapper).put(eq(GROUP), eq(key), any(byte[].class));
+
+        Field lockField = PartitionManager.class.getDeclaredField("readWriteLock");
+        lockField.setAccessible(true);
+        var lock = (ReentrantReadWriteLock) lockField.get(this.manager);
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var removed = workers.submit(() -> this.manager.removePartition("graph", GROUP));
+            assertTrue(deleting.await(5, TimeUnit.SECONDS));
+            var refreshed = workers.submit(() -> {
+                refreshThread.set(Thread.currentThread());
+                refreshing.countDown();
+                this.manager.syncPartitionsFromPD(p -> {
+                });
+                return null;
+            });
+            assertTrue(refreshing.await(5, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!lock.hasQueuedThread(refreshThread.get()) && !refreshed.isDone() &&
+                   System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertTrue("PD refresh must wait for the durable removal",
+                       lock.hasQueuedThread(refreshThread.get()));
+
+            releaseDelete.countDown();
+            assertSame(local, removed.get(5, TimeUnit.SECONDS));
+            refreshed.get(5, TimeUnit.SECONDS);
+            assertTrue(onDisk.get());
+            assertNotNull(this.manager.getPartition("graph", GROUP));
+            org.mockito.InOrder order = org.mockito.Mockito.inOrder(this.wrapper);
+            order.verify(this.wrapper).delete(GROUP, key);
+            order.verify(this.wrapper).put(eq(GROUP), eq(key), any(byte[].class));
+        } finally {
+            releaseDelete.countDown();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void testMissingLocalPartitionStillRoutesThroughPd() {
+        Partition fromPd = new Partition(partition("graph"));
+        this.localGroup.set(group(SELF));
+        when(this.pd.getPartitionByID("graph", GROUP)).thenReturn(fromPd);
+
+        assertSame(fromPd, this.manager.findPartition("graph", GROUP));
+        assertSame(fromPd, this.manager.getPartition("graph", GROUP));
+        verify(this.pd).getPartitionByID("graph", GROUP);
+    }
+
+    private void replaceTableOnGraphLookup(Partition partition) throws Exception {
+        Field partitions = PartitionManager.class.getDeclaredField("partitions");
+        partitions.setAccessible(true);
+        var replacement = new ConcurrentHashMap<String, Map<Integer, Partition>>();
+        var old = new ConcurrentHashMap<String, Map<Integer, Partition>>() {
+            @Override
+            public Map<Integer, Partition> get(Object graph) {
+                Map<Integer, Partition> entries = super.get(graph);
+                if ("graph".equals(graph)) {
+                    try {
+                        // Publish another root after looking up the graph in this one.
+                        partitions.set(manager, replacement);
+                    } catch (IllegalAccessException failure) {
+                        throw new AssertionError(failure);
+                    }
+                }
+                return entries;
+            }
+        };
+        old.put("graph", new ConcurrentHashMap<>(Map.of(GROUP, partition)));
+        partitions.set(this.manager, old);
     }
 
     @Test

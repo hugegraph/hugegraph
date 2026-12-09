@@ -22,6 +22,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.binder.MeterBinder;
 
 /**
  * 2021/11/24
@@ -37,11 +38,18 @@ public class MetricsConfig {
     @Bean
     public MeterRegistryCustomizer<MeterRegistry> registerMeters() {
         return (registry) -> {
-            StoreMetrics.init(registry);
             RocksDBMetrics.init(registry);
-            JRaftMetrics.init(registry);
             ProcfsMetrics.init(registry);
             GRpcExMetrics.init(registry);
+        };
+    }
+
+    @Bean
+    public MeterBinder dynamicStoreMetrics() {
+        // Boot binds at the composite root when present, rather than at both levels.
+        return registry -> {
+            StoreMetrics.init(registry);
+            JRaftMetrics.init(registry);
         };
     }
 

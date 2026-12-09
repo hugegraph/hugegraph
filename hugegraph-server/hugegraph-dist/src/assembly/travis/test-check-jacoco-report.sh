@@ -515,6 +515,7 @@ assert reports_for_option(store_job, "--require-test-report") == {
     "TEST-org.apache.hugegraph.store.client.ClientSuiteTest.xml",
     "TEST-org.apache.hugegraph.store.rocksdb.RocksDbSuiteTest.xml",
     "TEST-org.apache.hugegraph.store.raftcore.RaftSuiteTest.xml",
+    "TEST-org.apache.hugegraph.store.core.MetricServiceTest.xml",
     "TEST-org.apache.hugegraph.store.core.CoreSuiteTest.xml",
     "TEST-org.apache.hugegraph.store.service.ServerSuiteTest.xml",
     "TEST-org.apache.hugegraph.store.core.store.meta.PartitionEngineLifecycleTest.xml",

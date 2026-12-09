@@ -18,8 +18,10 @@
 package org.apache.hugegraph.store.node.metrics;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.function.Supplier;
 
 import org.apache.hugegraph.store.HgStoreEngine;
@@ -35,52 +37,59 @@ public final class StoreMetrics {
 
     public final static String PREFIX = "hg";
     private final static HgStoreEngine storeEngine = HgStoreEngine.getInstance();
-    private final static AtomicInteger graphs = new AtomicInteger(0);
-    private static MeterRegistry registry;
+    private final MeterRegistry registry;
+    private final Supplier<Map<String, Map<Integer, Partition>>> graphPartitions;
+    private final Map<String, Gauge> partitionsByGraph;
 
-    private StoreMetrics() {
+    private StoreMetrics(MeterRegistry registry, Supplier<Map<String, Map<Integer, Partition>>> graphPartitions) {
+        this.registry = registry;
+        this.graphPartitions = graphPartitions;
+        this.partitionsByGraph = new HashMap<>();
     }
 
-    public synchronized static void init(MeterRegistry meterRegistry) {
-        if (registry == null) {
-            registry = meterRegistry;
-            registerMeters();
+    public static void init(MeterRegistry registry) {
+        init(registry, StoreMetrics::getGraphPartitions);
+    }
+
+    static synchronized void init(MeterRegistry registry, Supplier<Map<String, Map<Integer, Partition>>> partitions) {
+        if (registry.find(PREFIX + ".graphs").gauge() == null) {
+            new StoreMetrics(registry, partitions).registerMeters();
         }
     }
 
-    private static void registerMeters() {
-        Gauge.builder(PREFIX + ".up", () -> 1).register(registry);
-        Gauge.builder(PREFIX + ".graphs", StoreMetrics::updateGraphs)
+    private void registerMeters() {
+        Gauge.builder(PREFIX + ".up", () -> 1).register(this.registry);
+        Gauge.builder(PREFIX + ".graphs", this, StoreMetrics::updateGraphs)
              .description("Number of graphs stored in this node")
-             .register(registry);
-
+             .strongReference(true)
+             .register(this.registry);
     }
 
-    private static int getGraphs() {
-        return getGraphPartitions().size();
-    }
-
-    private static int updateGraphs() {
-        int buf = getGraphs();
-        if (buf != graphs.get()) {
-            graphs.set(buf);
-            registerPartitionGauge();
+    private synchronized int updateGraphs() {
+        Set<String> graphs = this.graphPartitions.get().entrySet().stream()
+                                 .filter(entry -> !entry.getValue().isEmpty())
+                                 .map(Map.Entry::getKey)
+                                 .collect(Collectors.toSet());
+        this.partitionsByGraph.entrySet().removeIf(entry -> {
+            if (graphs.contains(entry.getKey())) {
+                return false;
+            }
+            this.registry.remove(entry.getValue());
+            return true;
+        });
+        for (String graph : graphs) {
+            this.partitionsByGraph.computeIfAbsent(graph, name ->
+                    Gauge.builder(PREFIX + ".partitions", () -> this.getPartitions(name))
+                         .description("Number of partitions stored in the node")
+                         .tag("graph", name)
+                         .strongReference(true)
+                         .register(this.registry));
         }
-        return buf;
+        return graphs.size();
     }
 
-    private static void registerPartitionGauge() {
-        Map<String, Map<Integer, Partition>> map = getGraphPartitions();
-
-        map.forEach((k, v) -> Gauge.builder(PREFIX + ".partitions", new PartitionsGetter(k))
-                                   .description("Number of partitions stored in the node")
-                                   .tag("graph", k)
-                                   .register(registry));
-
-    }
-
-    private static int getPartitions(String graph) {
-        Map<Integer, Partition> map = getGraphPartitions().get(graph);
+    private int getPartitions(String graph) {
+        Map<Integer, Partition> map = this.graphPartitions.get().get(graph);
         if (map == null) {
             return 0;
         } else {
@@ -95,19 +104,5 @@ public final class StoreMetrics {
             return Collections.emptyMap();
         }
         return map;
-    }
-
-    private static class PartitionsGetter implements Supplier<Number> {
-
-        private final String graph;
-
-        PartitionsGetter(String graph) {
-            this.graph = graph;
-        }
-
-        @Override
-        public Number get() {
-            return getPartitions(this.graph);
-        }
     }
 }

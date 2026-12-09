@@ -28,3 +28,19 @@ partition count and registered metrics grow. Clients supporting older Store
 versions can fall back to this detailed endpoint only when the summary endpoint
 returns HTTP 404 or 405. Transport, authorization, or server errors should remain
 visible instead of causing a second full metrics request.
+
+## Store graph and Raft gauges
+
+The Store refreshes per-graph partition gauges when it reads the graph count
+and per-Raft-group gauges when it reads the Raft group count. Spring binds
+these gauges once to the root registry. A composite registry exposes the same
+gauges through its attached exporters.
+A graph contributes to `hg.graphs` and has a per-graph `hg.partitions` series
+while it owns at least one local partition. Removing its last local partition
+removes both its contribution to the count and its partition series.
+
+A graph or group removed from the Store drops its previous series even when a
+replacement keeps the count the same. If a Raft group restarts with the same
+ID, its gauges read the new local metrics source, including counts that start
+over for that instance. A scrape that enumerates meters before reading the
+count can pick up changed series on the next scrape.
