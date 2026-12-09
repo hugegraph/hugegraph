@@ -64,7 +64,7 @@ public class NeighborRankTraverser extends HugeTraverser {
         for (Step step : steps) {
             Ranks lastLayerRanks = ranks.get(ranks.size() - 1);
             Map<Id, Double> sameLayerIncrRanks = newMap();
-            List<Adjacencies> adjacencies = newList();
+            Map<Id, Long> degreeBySource = newMap();
             MultivaluedMap<Id, Node> newVertices = newMultivalueMap();
             // Traversal vertices of previous level
             for (Map.Entry<Id, List<Node>> entry : sources.entrySet()) {
@@ -72,7 +72,7 @@ public class NeighborRankTraverser extends HugeTraverser {
                 Iterator<Edge> edges = this.edgesOfVertex(vertex,
                                                           step.edgeStep);
 
-                Adjacencies adjacenciesV = new Adjacencies(vertex);
+                long nextLayerPaths = 0;
                 Set<Id> sameLayerNodesV = newIdSet();
                 Map<Integer, Set<Id>> prevLayerNodesV = newMap();
                 while (edges.hasNext()) {
@@ -99,20 +99,19 @@ public class NeighborRankTraverser extends HugeTraverser {
                             continue;
                         }
                         Node newNode = new Node(target, n);
-                        adjacenciesV.add(newNode);
                         // Add adjacent nodes to sources of next step
                         newVertices.add(target, newNode);
+                        nextLayerPaths++;
 
                         checkCapacity(this.capacity, ++access, "neighbor rank");
                     }
                 }
                 long degree = sameLayerNodesV.size() + prevLayerNodesV.size() +
-                              adjacenciesV.nodes().size();
+                              nextLayerPaths;
                 if (degree == 0L) {
                     continue;
                 }
-                adjacenciesV.degree(degree);
-                adjacencies.add(adjacenciesV);
+                degreeBySource.put(vertex, degree);
 
                 double incr = lastLayerRanks.getOrDefault(vertex, 0.0) *
                               this.alpha / degree;
@@ -127,19 +126,20 @@ public class NeighborRankTraverser extends HugeTraverser {
             if (sameLayerTransfer) {
                 // First contribute to last layer, then pass to the new layer
                 this.contributeLastLayer(sameLayerIncrRanks, lastLayerRanks);
-                newLayerRanks = this.contributeNewLayer(adjacencies,
+                newLayerRanks = this.contributeNewLayer(newVertices, degreeBySource,
                                                         lastLayerRanks,
                                                         step.capacity);
             } else {
                 // First pass to the new layer, then contribute to last layer
-                newLayerRanks = this.contributeNewLayer(adjacencies,
+                newLayerRanks = this.contributeNewLayer(newVertices, degreeBySource,
                                                         lastLayerRanks,
                                                         step.capacity);
                 this.contributeLastLayer(sameLayerIncrRanks, lastLayerRanks);
             }
             ranks.add(newLayerRanks);
 
-            // Re-init sources
+            // Expand only the vertices kept in this layer after applying its capacity.
+            newVertices.keySet().removeIf(id -> !newLayerRanks.containsKey(id));
             sources = newVertices;
         }
         return this.topRanks(ranks, steps);
@@ -197,17 +197,25 @@ public class NeighborRankTraverser extends HugeTraverser {
         }
     }
 
-    private Ranks contributeNewLayer(List<Adjacencies> adjacencies,
+    private Ranks contributeNewLayer(Map<Id, List<Node>> vertices,
+                                     Map<Id, Long> degreeBySource,
                                      Ranks lastLayerRanks, int capacity) {
         Ranks newLayerRanks = new Ranks(capacity);
-        for (Adjacencies adjacenciesV : adjacencies) {
-            Id source = adjacenciesV.source();
-            long degree = adjacenciesV.degree();
-            for (Node node : adjacenciesV.nodes()) {
-                double rank = newLayerRanks.getOrDefault(node.id(), 0.0);
-                rank += (lastLayerRanks.get(source) * this.alpha / degree);
-                newLayerRanks.put(node.id(), rank);
+        for (Map.Entry<Id, List<Node>> entry : vertices.entrySet()) {
+            Id target = entry.getKey();
+            double rank = 0.0;
+            for (Node node : entry.getValue()) {
+                Id source = node.parent().id();
+                rank += lastLayerRanks.get(source) * this.alpha / degreeBySource.get(source);
             }
+            if (newLayerRanks.size() == capacity) {
+                Id lowest = newLayerRanks.lastKey();
+                int compare = Double.compare(rank, newLayerRanks.get(lowest));
+                if (compare < 0 || (compare == 0 && target.compareTo(lowest) >= 0)) {
+                    continue;
+                }
+            }
+            newLayerRanks.put(target, rank);
         }
         return newLayerRanks;
     }
@@ -248,42 +256,6 @@ public class NeighborRankTraverser extends HugeTraverser {
                                          degree, skipDegree);
             this.top = top;
             this.capacity = capacity;
-        }
-    }
-
-    private static class Adjacencies {
-
-        private final Id source;
-        private final List<Node> nodes;
-        private long degree;
-
-        public Adjacencies(Id source) {
-            this.source = source;
-            this.nodes = newList();
-            this.degree = -1L;
-        }
-
-        public Id source() {
-            return this.source;
-        }
-
-        public List<Node> nodes() {
-            return this.nodes;
-        }
-
-        public void add(Node node) {
-            this.nodes.add(node);
-        }
-
-        public long degree() {
-            E.checkArgument(this.degree > 0,
-                            "The max degree must be > 0, but got %s",
-                            this.degree);
-            return this.degree;
-        }
-
-        public void degree(long degree) {
-            this.degree = degree;
         }
     }
 

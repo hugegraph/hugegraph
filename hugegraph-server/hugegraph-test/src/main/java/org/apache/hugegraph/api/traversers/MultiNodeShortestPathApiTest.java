@@ -63,4 +63,15 @@ public class MultiNodeShortestPathApiTest extends BaseApiTest {
         List<?> paths = assertJsonContains(content, "paths");
         Assert.assertEquals(6, paths.size());
     }
+
+    @Test
+    public void testPostRejectsTooFewResolvedVertices() {
+        String id = listAllVertexName2Ids().get("marko");
+        String request = String.format("{\"vertices\":{\"ids\":[\"%s\"]}," +
+                                       "\"step\":{\"direction\":\"BOTH\"},\"max_depth\":10}", id);
+        Response response = client().post(this.path, request);
+        String content = assertResponseStatus(400, response);
+        String message = assertJsonContains(content, "message");
+        Assert.assertTrue(message.contains("must in [2, 10]"));
+    }
 }

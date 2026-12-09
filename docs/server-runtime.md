@@ -451,6 +451,18 @@ To fix incomplete coverage, specify an indexed label, for example
 query predicates to every candidate label. Explicit-ID lookups and adjacency
 filtering do not introduce a global property-index coverage requirement.
 
+### Edge existence limits
+
+For an edge-existence request without a label, `limit` caps the number of
+outgoing edges returned for the requested target. The result iterator applies
+the active query capacity to the candidates it receives and reports a capacity
+error when it needs to examine more. It stops consuming candidates when it
+reaches the result limit. Storage backends can buffer candidates in advance.
+
+A labeled lookup with a concrete sort value and target uses an exact edge ID
+in the Memory backend. For example, target IDs `2` and `20` identify separate
+edges, even when their labels and sort values match.
+
 ### Predicate and value compatibility
 
 Version-specific handling retains negated predicates and filtering barriers where
@@ -517,6 +529,16 @@ its bulk. It is not replaced by a single backend count. For example, with three
 vertices, `g.V().V().count()` returns `9L`, while `g.V().count()` returns `3L` and
 remains eligible for count optimization.
 
+### Bounded traversals
+
+`multinodeshortestpath` requires 2 to 10 vertices returned by the graph lookup. Only
+resolved vertices count toward this range. The traverser reads up to the eleventh
+vertex to detect an oversized input and closes the input before computing paths.
+
+`neighborrank` combines contributions to each vertex before retaining the highest
+scores up to the layer capacity. Only the retained vertices can expand into the
+next layer. The per-step `top` controls how many ranking entries the response shows.
+
 ### Read-only application checks
 
 Run these against an existing graph, replacing the label, keys and values with ones
@@ -547,7 +569,18 @@ The response has rows under `result.data`; each row is a map and `nodeId` is a J
 scalar, not a HugeGraph internal ID class. The Cypher API test covers this shape, nested
 IDs and paths.
 
+### PersonalRank iterations
+
+For `POST /graphspaces/{graphspace}/graphs/{graph}/traversers/personalrank`,
+a successful request runs exactly `max_depth` iterations. The default is 5 and
+the allowed range is 2 through 5,000. The API still accepts `max_diff` in
+`(0, 1]` with a default of `0.0001`. This parameter does not affect the rank
+calculation or cause early stopping.
+
 ## HTTP request errors
+
+Multi-node shortest path requires 2 to 10 vertices found by the graph lookup.
+Requests outside this range return HTTP 400.
 
 The supplied WebSocket/HTTP channelizer releases each HTTP request buffer once,
 including when a traversal alias is unknown. Such a request returns one HTTP 400, and a

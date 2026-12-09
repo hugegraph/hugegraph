@@ -35,6 +35,7 @@ import org.apache.hugegraph.id.SplicingIdGenerator;
 import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.IdPrefixQuery;
+import org.apache.hugegraph.query.IdQuery;
 import org.apache.hugegraph.query.IdRangeQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.store.BackendEntry;
@@ -500,17 +501,24 @@ public class TextSerializer extends AbstractSerializer {
                 condParts.add(writeEntryId((Id) value));
             } else if (key == HugeKeys.DIRECTION) {
                 condParts.add(writeType(((Directions) value).type()));
-            } else if (key == HugeKeys.LABEL) {
+            } else if (key == HugeKeys.LABEL || key == HugeKeys.SUB_LABEL) {
                 condParts.add(writeId((Id) value));
             } else {
-                condParts.add(value.toString());
+                assert key == HugeKeys.SORT_VALUES;
+                condParts.add(writeEdgeName(value.toString()));
             }
         }
 
         if (!condParts.isEmpty()) {
             // Conditions to id
-            String id = EdgeId.concat(condParts.toArray(new String[0]));
-            return new IdPrefixQuery(cq, IdGenerator.of(id));
+            Id id = IdGenerator.of(EdgeId.concat(condParts.toArray(new String[0])));
+            if (condParts.size() == EdgeId.KEYS.length) {
+                // A complete edge ID must not also match a longer target ID.
+                Query exact = new IdQuery.OneIdQuery(cq, id);
+                exact.copyBasic(cq);
+                return exact;
+            }
+            return new IdPrefixQuery(cq, id);
         }
 
         return null;

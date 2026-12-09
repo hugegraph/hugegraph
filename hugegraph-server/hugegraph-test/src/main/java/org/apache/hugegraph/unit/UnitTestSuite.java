@@ -144,7 +144,9 @@ import org.apache.hugegraph.unit.serializer.TableBackendEntryTest;
 import org.apache.hugegraph.unit.serializer.TextBackendEntryTest;
 import org.apache.hugegraph.unit.serializer.TextSerializerTest;
 import org.apache.hugegraph.unit.store.RamIntObjectMapTest;
+import org.apache.hugegraph.unit.traversal.BoundedTraversalsTest;
 import org.apache.hugegraph.unit.traversal.ConcurrentVerticesConsumerTest;
+import org.apache.hugegraph.unit.traversal.EdgeExistenceTraverserTest;
 import org.apache.hugegraph.unit.traversal.ShortestPathTraverserTest;
 import org.apache.hugegraph.unit.util.AlgorithmConsumersTest;
 import org.apache.hugegraph.unit.util.CompressUtilTest;
@@ -252,6 +254,8 @@ import org.junit.runners.Suite;
         QueryResultsTest.class,
         QueryListTest.class,
         RangeTest.class,
+        BoundedTraversalsTest.class,
+        EdgeExistenceTraverserTest.class,
         SecurityManagerTest.class,
         HstoreChannelSecurityTest.class,
         SchemaTaskSecurityTest.class,
