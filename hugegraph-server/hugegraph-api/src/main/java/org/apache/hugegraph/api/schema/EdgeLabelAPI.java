@@ -117,6 +117,12 @@ public class EdgeLabelAPI extends API {
         boolean append = checkAndParseAction(action);
 
         HugeGraph g = graph(manager, graphSpace, graph);
+        if (jsonEdgeLabel.edgeLabelType != null) {
+            EdgeLabelType storedType = g.schema().getEdgeLabel(name).edgeLabelType();
+            E.checkArgument(storedType == jsonEdgeLabel.edgeLabelType,
+                            "The edge label type is %s, but the update specifies %s",
+                            storedType, jsonEdgeLabel.edgeLabelType);
+        }
         EdgeLabel.Builder builder = jsonEdgeLabel.convert2Builder(g);
         EdgeLabel edgeLabel = append ? builder.append() : builder.eliminate();
         return manager.serializer().writeEdgeLabel(edgeLabel);

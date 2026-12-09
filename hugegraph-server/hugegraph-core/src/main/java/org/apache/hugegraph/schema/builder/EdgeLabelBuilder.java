@@ -248,6 +248,9 @@ public class EdgeLabelBuilder extends AbstractBuilder
                 return false;
             }
         } else {
+            if (this.links.size() != existedEdgeLabel.links().size()) {
+                return false;
+            }
             for (Pair<Id, Id> link : existedEdgeLabel.links()) {
                 String sourceName = graph.vertexLabel(link.getLeft()).name();
                 String targetName = graph.vertexLabel(link.getRight()).name();

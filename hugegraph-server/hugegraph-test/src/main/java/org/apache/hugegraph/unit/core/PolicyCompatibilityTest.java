@@ -54,6 +54,16 @@ import org.junit.Test;
 public class PolicyCompatibilityTest {
 
     @Test
+    public void testCompoundListAdditionUsesSelectedOverload() throws Exception {
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY)) {
+            Assert.assertEquals(List.of(1, List.of(2, 3)), engine.eval(
+                    "def f(Object rhs) { List<Object> a=[1]; a += rhs; a }; f([2,3])"));
+            Assert.assertEquals(List.of(1, 2, 3), engine.eval(
+                    "def f(List<Object> rhs) { List<Object> a=[1]; a += rhs; a }; f([2,3])"));
+        }
+    }
+
+    @Test
     public void testDataExpressionsAgainstOriginalEngine() throws Exception {
         GremlinGroovyScriptEngine original = new GremlinGroovyScriptEngine();
         try (TinkerGraph graph = TinkerGraph.open();

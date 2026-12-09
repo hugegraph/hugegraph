@@ -433,6 +433,20 @@ public class PolicyScriptEngineTest {
     }
 
     @Test
+    public void testCompiledSessionKeepsAnAddedBindingWhenAssignmentIsSkipped() throws Exception {
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY, true)) {
+            String source = "if (false) { value = 1 }; 1";
+            for (CompiledScript script : List.of(engine.compile(source),
+                                                 engine.compile(source, new SimpleBindings()))) {
+                SimpleBindings bindings = new SimpleBindings();
+                bindings.put("value", 7);
+                Assert.assertEquals(1, script.eval(bindings));
+                Assert.assertEquals(7, bindings.get("value"));
+            }
+        }
+    }
+
+    @Test
     public void testPreparedScriptsCheckBindingTypesAndClose() throws Exception {
         PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY);
         CompiledScript script = engine.compile("value + 1",

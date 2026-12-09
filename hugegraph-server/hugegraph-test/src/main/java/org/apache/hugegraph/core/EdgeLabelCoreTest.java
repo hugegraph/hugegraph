@@ -77,7 +77,10 @@ public class EdgeLabelCoreTest extends SchemaCoreTest {
         schema.vertexLabel("person").create();
         EdgeLabel normal = schema.edgeLabel("normal").link("person", "person").create();
         EdgeLabel general = schema.edgeLabel("general").asGeneral().link("person", "person").create();
+        schema.vertexLabel("software").create();
 
+        Assert.assertThrows(ExistedException.class, () -> schema.edgeLabel("general").asGeneral()
+                .link("person", "person").link("person", "software").ifNotExist().create());
         Assert.assertEquals(normal.id(),
                             schema.edgeLabel("normal").link("person", "person").ifNotExist().create().id());
         Assert.assertEquals(general.id(),

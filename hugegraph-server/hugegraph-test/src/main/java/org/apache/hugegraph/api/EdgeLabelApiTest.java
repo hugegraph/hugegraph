@@ -70,6 +70,9 @@ public class EdgeLabelApiTest extends BaseApiTest {
             schema.put("name", "general_restored");
             assertResponseStatus(201, client().post(PATH, JsonUtil.toJson(schema)));
         }
+        String mismatched = JsonUtil.toJson(Map.of("name", "general", "edgelabel_type", "NORMAL",
+                                                   "user_data", Map.of("owner", "test")));
+        assertResponseStatus(400, client().put(PATH, "general", mismatched, Map.of("action", "append")));
     }
 
     @Test

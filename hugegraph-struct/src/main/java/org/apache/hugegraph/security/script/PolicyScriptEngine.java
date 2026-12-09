@@ -143,13 +143,16 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
             if (this.closed) {
                 throw new ScriptException("SCRIPT_ENGINE_CLOSED");
             }
-            if (types != null && !ScriptBindings.types(isolated).entrySet().containsAll(types.entrySet())) {
-                if (fixedTypes) {
+            if (types != null) {
+                Map<String, Class<?>> actualTypes = ScriptBindings.types(isolated);
+                boolean matches = actualTypes.entrySet().containsAll(types.entrySet());
+                if (fixedTypes && !matches) {
                     throw new ScriptException("SCRIPT_BINDING_TYPE_CHANGED");
                 }
-                // JSR 223 callers can supply a new context. Specialize for the new bindings
-                // through the same guarded compiler and cache used by the eager compilation.
-                compiled = this.prepare(source, isolated);
+                // Added names can change which session locals need initialization from the binding.
+                if (!matches || (this.session && !types.equals(actualTypes))) {
+                    compiled = this.prepare(source, isolated);
+                }
             }
             if (compiled == null) {
                 checkSource(source);

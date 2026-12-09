@@ -58,9 +58,7 @@ public final class ScriptLoopCustomizer extends CompilationCustomizer {
 
             private Statement checked(Statement body) {
                 BlockStatement block = new BlockStatement();
-                block.addStatement(new ExpressionStatement(new StaticMethodCallExpression(
-                        ClassHelper.make(ScriptExecutionBudget.class), "check",
-                        new ArgumentListExpression(new VariableExpression("__hgDeadline")))));
+                block.addStatement(new ExpressionStatement(budgetCall("checkCaptured", "__hgDeadline")));
                 block.addStatement(body);
                 return block;
             }

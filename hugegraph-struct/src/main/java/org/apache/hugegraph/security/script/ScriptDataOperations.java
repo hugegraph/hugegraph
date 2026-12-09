@@ -569,14 +569,25 @@ public final class ScriptDataOperations {
         return (Number) value;
     }
 
+    // The compiler selects the single-item or bulk overload before the assignment.
     @SuppressWarnings("unchecked")
     public static <T> List<T> plus(List<T> left, Object right) {
-        return (List<T>) plus((Object) left, right);
+        return (List<T>) collectionPlus(left, right, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> List<T> plus(List<T> left, Iterable<?> right) {
+        return (List<T>) collectionPlus(left, right, true);
     }
 
     @SuppressWarnings("unchecked")
     public static <T> Set<T> plus(Set<T> left, Object right) {
-        return (Set<T>) plus((Object) left, right);
+        return (Set<T>) collectionPlus(left, right, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> Set<T> plus(Set<T> left, Iterable<?> right) {
+        return (Set<T>) collectionPlus(left, right, true);
     }
 
     @SuppressWarnings("unchecked")

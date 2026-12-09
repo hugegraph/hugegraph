@@ -47,6 +47,11 @@ public final class ScriptExecutionBudget {
         }
     }
 
+    public static void checkCaptured(long deadline) {
+        Long current = CURRENT_DEADLINE.get();
+        check(current != null && current - deadline < 0 ? current : deadline);
+    }
+
     public static void check(long deadline) {
         if (Thread.currentThread().isInterrupted() || System.nanoTime() - deadline >= 0) {
             throw new ExecutionTimeoutException();

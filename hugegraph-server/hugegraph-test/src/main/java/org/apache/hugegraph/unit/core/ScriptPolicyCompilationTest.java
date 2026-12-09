@@ -79,6 +79,14 @@ public class ScriptPolicyCompilationTest {
             } finally {
                 ScriptExecutionBudget.exit(previous);
             }
+            long expired = System.nanoTime() - 1;
+            previous = ScriptExecutionBudget.enter(expired);
+            try {
+                Assert.assertThrows(IllegalStateException.class, closure::call);
+                Assert.assertEquals(expired, ScriptExecutionBudget.deadline());
+            } finally {
+                ScriptExecutionBudget.exit(previous);
+            }
         }
     }
 
