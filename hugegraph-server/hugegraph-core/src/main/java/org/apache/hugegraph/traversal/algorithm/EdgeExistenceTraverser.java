@@ -17,12 +17,15 @@
 
 package org.apache.hugegraph.traversal.algorithm;
 
+import java.util.Collections;
 import java.util.Iterator;
 
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.iterator.WrappedIterator;
 import org.apache.hugegraph.query.ConditionQuery;
-import org.apache.hugegraph.iterator.FilterIterator;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Directions;
@@ -59,7 +62,57 @@ public class EdgeExistenceTraverser extends HugeTraverser {
     }
 
     private Iterator<Edge> queryByNeighbors(Id sourceId, Id targetId, long limit) {
-        return new FilterIterator<>(edgesOfVertex(sourceId, Directions.OUT, (Id) null, limit),
-                                    edge -> targetId.equals(edge.inVertex().id()));
+        Query scan = GraphTransaction.constructEdgesQuery(sourceId, Directions.OUT, new Id[0]);
+        if (limit != NO_LIMIT) {
+            scan.limit(limit);
+        }
+        long resultLimit = scan.limit();
+        if (resultLimit == 0L) {
+            return Collections.emptyIterator();
+        }
+
+        // Scan within the existing query capacity and apply the result limit after matching.
+        scan.limit(Query.NO_LIMIT);
+        Iterator<Edge> candidates = graph().edges(scan);
+        return new WrappedIterator<Edge>() {
+
+            private long remaining = resultLimit;
+            private long scanned;
+            private boolean closed;
+
+            @Override
+            protected Iterator<Edge> originIterator() {
+                return candidates;
+            }
+
+            @Override
+            protected boolean fetch() {
+                try {
+                    while (!this.closed && this.remaining > 0L && candidates.hasNext()) {
+                        Edge edge = candidates.next();
+                        scan.checkCapacity(++this.scanned);
+                        if (edge != null && targetId.equals(edge.inVertex().id())) {
+                            this.current = edge;
+                            this.remaining--;
+                            return true;
+                        }
+                    }
+                } catch (RuntimeException | Error failure) {
+                    closeIterator(this, failure);
+                    throw failure;
+                }
+                closeIterator(this, null);
+                return false;
+            }
+
+            @Override
+            public void close() throws Exception {
+                if (!this.closed) {
+                    this.closed = true;
+                    this.current = none();
+                    super.close();
+                }
+            }
+        };
     }
 }
