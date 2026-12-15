@@ -618,13 +618,13 @@ public class RocksDBSession implements AutoCloseable, Cloneable {
     }
 
     void shutdown() {
-        if (!shutdown.compareAndSet(false, true)) {
-            return;
-        }
-        log.info("shutdown db {}, path is {} ", getGraphName(), getDbPath());
-
         cfHandleLock.writeLock().lock();
         try {
+            if (!shutdown.compareAndSet(false, true)) {
+                return;
+            }
+            log.info("shutdown db {}, path is {} ", getGraphName(), getDbPath());
+
             this.tables.forEach((k, v) -> {
                 v.close();
             });

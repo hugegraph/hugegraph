@@ -179,22 +179,41 @@ public class SessionOperatorImpl implements SessionOperator {
     }
 
     @Override
+    public void stageDeleteRange(String table, byte[] keyFrom, byte[] keyTo) throws DBStoreException {
+        validateRange(keyFrom, keyTo);
+        addRangeDeletion(table, keyFrom, keyTo);
+    }
+
+    @Override
     public void deleteRange(String table, byte[] keyFrom, byte[] keyTo) throws DBStoreException {
+        validateRange(keyFrom, keyTo);
+        this.prepare();
+        boolean committed = false;
+        try {
+            addRangeDeletion(table, keyFrom, keyTo);
+            this.commit();
+            committed = true;
+        } finally {
+            if (!committed) {
+                this.rollback();
+            }
+        }
+    }
+
+    private void addRangeDeletion(String table, byte[] keyFrom, byte[] keyTo) {
+        try {
+            this.getBatch().deleteRange(session.getCF(table), keyFrom, keyTo);
+        } catch (RocksDBException e) {
+            throw new DBStoreException(e);
+        }
+    }
+
+    private static void validateRange(byte[] keyFrom, byte[] keyTo) {
         Asserts.isTrue(keyFrom != null, "KeyFrom is null");
         Asserts.isTrue(keyTo != null, "KeyTo is null");
-
         if (Bytes.compare(keyTo, keyFrom) < 0) {
             throw new DBStoreException("[end key: %s ] is lower than [start key: %s]",
                                        Arrays.toString(keyTo), Arrays.toString(keyFrom));
-        }
-
-        try {
-            this.prepare();
-            this.getBatch().deleteRange(session.getCF(table), keyFrom, keyTo);
-            this.commit();
-        } catch (RocksDBException e) {
-            this.rollback();
-            throw new DBStoreException(e);
         }
     }
 
@@ -334,12 +353,13 @@ public class SessionOperatorImpl implements SessionOperator {
      */
     @Override
     public ScanIterator scanRaw(byte[] keyFrom, byte[] keyTo, long startSeqNum) {
-        int kNumInternalBytes = 8;      //internal key added 8-byte suffix
         Snapshot snapshot = rocksdb().getSnapshot();
+        RocksDBSession.RefCounter reference = session.getRefCounter();
         Iterator<String> cfIterator = session.getTables().keySet().iterator();
 
         return new ScanIterator() {
             String cfName = null;
+            private boolean closed;
 
             @Override
             public boolean hasNext() {
@@ -380,8 +400,16 @@ public class SessionOperatorImpl implements SessionOperator {
             }
 
             @Override
-            public void close() {
-                rocksdb().releaseSnapshot(snapshot);
+            public synchronized void close() {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                try {
+                    rocksdb().releaseSnapshot(snapshot);
+                } finally {
+                    reference.release();
+                }
             }
 
             public byte[] position() {
@@ -427,8 +455,23 @@ public class SessionOperatorImpl implements SessionOperator {
 
     @Override
     public long keyCount(byte[] start, byte[] end, String tableName) {
-        ScanIterator it = scan(tableName, start, end, ScanIterator.Trait.SCAN_LT_END);
-        return it.count();
+        ScanIterator iterator = scan(tableName, start, end, ScanIterator.Trait.SCAN_LT_END);
+        long count;
+        try {
+            count = iterator.count();
+        } catch (RuntimeException | Error failure) {
+            try {
+                iterator.close();
+            } catch (RuntimeException | Error closeFailure) {
+                // Exhaustion can close the iterator and retain the same failure for later closes.
+                if (closeFailure != failure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            }
+            throw failure;
+        }
+        iterator.close();
+        return count;
     }
 
     @Override

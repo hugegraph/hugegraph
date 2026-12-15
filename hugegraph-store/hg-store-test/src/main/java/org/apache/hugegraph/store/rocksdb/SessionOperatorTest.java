@@ -21,8 +21,16 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -46,6 +54,10 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.rules.Timeout;
+import org.rocksdb.RocksDB;
+import org.rocksdb.RocksDBException;
+import org.rocksdb.WriteBatch;
+import org.rocksdb.WriteOptions;
 
 public class SessionOperatorTest extends BaseRocksDbTest {
 
@@ -231,6 +243,27 @@ public class SessionOperatorTest extends BaseRocksDbTest {
     }
 
     @Test
+    public void testFailedRangeWriteRollsBackAndReleasesTheLock() throws Exception {
+        putAll("a", "b", "c");
+        RocksDB failedWriter = mock(RocksDB.class);
+        RocksDBException writeFailure = new RocksDBException("injected range write failure");
+        doThrow(writeFailure).when(failedWriter).write(any(WriteOptions.class),
+                                                       any(WriteBatch.class));
+        SessionOperatorImpl op = spy(new SessionOperatorImpl(this.session));
+        doReturn(failedWriter, this.session.getDB()).when(op).rocksdb();
+
+        DBStoreException failure = assertThrows(DBStoreException.class,
+                                                 () -> op.deleteRange(TABLE, b("a"), b("c")));
+        assertSame(writeFailure, failure.getCause());
+        assertCfLockReleased();
+
+        op.prepare();
+        op.put(TABLE, b("d"), b("value"));
+        op.commit();
+        assertEquals(List.of("a", "b", "c", "d"), allKeys());
+    }
+
+    @Test
     public void testScanIteratorHoldsASessionReferenceUntilClosed() {
         putAll("p1", "p2", "q1");
         assertEquals(1, this.session.getRefCount());
@@ -248,6 +281,38 @@ public class SessionOperatorTest extends BaseRocksDbTest {
         assertEquals(2L, this.session.sessionOp().keyCount(b("p"), b("q"), TABLE));
         assertEquals(1, this.session.getRefCount());
         assertTrue(this.session.getIteratorMap().isEmpty());
+    }
+
+    @Test
+    public void testKeyCountClosesIteratorOnFailure() {
+        ScanIterator iterator = mock(ScanIterator.class);
+        SessionOperator op = spy(this.session.sessionOp());
+        byte[] start = b("p");
+        byte[] end = b("q");
+        doReturn(iterator).when(op).scan(TABLE, start, end, ScanIterator.Trait.SCAN_LT_END);
+        var failure = new IllegalStateException("count failed");
+        when(iterator.count()).thenThrow(failure);
+
+        assertEquals(failure, assertThrows(IllegalStateException.class,
+                                          () -> op.keyCount(start, end, TABLE)));
+        verify(iterator).close();
+    }
+
+    @Test
+    public void testKeyCountPreservesAutomaticCloseFailure() {
+        ScanIterator iterator = mock(ScanIterator.class);
+        SessionOperator op = spy(this.session.sessionOp());
+        byte[] start = b("p");
+        byte[] end = b("q");
+        doReturn(iterator).when(op).scan(TABLE, start, end, ScanIterator.Trait.SCAN_LT_END);
+        var failure = new IllegalStateException("automatic close failed");
+        when(iterator.count()).thenThrow(failure);
+        doThrow(failure).when(iterator).close();
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                                         () -> op.keyCount(start, end, TABLE)));
+        assertEquals(0, failure.getSuppressed().length);
+        verify(iterator).close();
     }
 
     @Test

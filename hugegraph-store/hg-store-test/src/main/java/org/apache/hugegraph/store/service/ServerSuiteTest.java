@@ -37,6 +37,7 @@ import lombok.extern.slf4j.Slf4j;
         RocksDBScanIteratorCloseTest.class,
         OrderedMultiPartitionIteratorTest.class,
         ScanContextCleanupTest.class,
+        FixGraphIdControllerTest.class,
         ContextClosedListenerTest.class,
         StoreProcessLifecycleTest.class,
         TTLCleanerCleanupTest.class,
