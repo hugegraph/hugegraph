@@ -70,9 +70,34 @@ public class EdgeLabelApiTest extends BaseApiTest {
             schema.put("name", "general_restored");
             assertResponseStatus(201, client().post(PATH, JsonUtil.toJson(schema)));
         }
-        String mismatched = JsonUtil.toJson(Map.of("name", "general", "edgelabel_type", "NORMAL",
+        String mismatched = JsonUtil.toJson(Map.of("name", "general", "edgelabel_type", "PARENT",
                                                    "user_data", Map.of("owner", "test")));
         assertResponseStatus(400, client().put(PATH, "general", mismatched, Map.of("action", "append")));
+    }
+
+    @Test
+    public void testPartialUpdatesPreserveStoredEdgeLabelType() {
+        String name = "general_partial";
+        String definition = JsonUtil.toJson(Map.of("name", name, "edgelabel_type", "GENERAL",
+                                                   "links", List.of(Map.of("person", "software"))));
+        assertResponseStatus(201, client().post(PATH, definition));
+
+        // Hubble builds a partial label with the Java client's default type.
+        String append = JsonUtil.toJson(Map.of("name", name, "edgelabel_type", "NORMAL",
+                                               "properties", List.of("city"), "nullable_keys", List.of("city"),
+                                               "user_data", Map.of("owner", "test")));
+        assertResponseStatus(200, client().put(PATH, name, append, Map.of("action", "append")));
+        String eliminate = JsonUtil.toJson(Map.of("name", name, "edgelabel_type", "NORMAL",
+                                                  "user_data", Map.of("owner", "test")));
+        assertResponseStatus(200, client().put(PATH, name, eliminate, Map.of("action", "eliminate")));
+        try (Response read = client().get(PATH, name)) {
+            Map<String, Object> schema = JsonUtil.fromJson(assertResponseStatus(200, read),
+                    new TypeReference<Map<String, Object>>() {});
+            Assert.assertEquals("GENERAL", schema.get("edgelabel_type"));
+            Assert.assertEquals(List.of("city"), schema.get("properties"));
+            Assert.assertEquals(List.of("city"), schema.get("nullable_keys"));
+            Assert.assertFalse(((Map<?, ?>) schema.get("user_data")).containsKey("owner"));
+        }
     }
 
     @Test

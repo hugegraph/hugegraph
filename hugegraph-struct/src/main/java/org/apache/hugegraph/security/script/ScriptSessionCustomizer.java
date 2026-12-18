@@ -84,17 +84,30 @@ final class ScriptSessionCustomizer extends CompilationCustomizer {
         List<Statement> body = new ArrayList<>();
         Map<String, VariableExpression> declarations = new LinkedHashMap<>();
         Set<String> exported = new LinkedHashSet<>(this.inputNames);
-        Set<String> lexicalNames = new LinkedHashSet<>();
         for (Statement statement : original.getStatements()) {
-            if (statement.getLineNumber() > this.preludeLines && statement instanceof ExpressionStatement) {
-                Expression expression = ((ExpressionStatement) statement).getExpression();
-                if (expression instanceof DeclarationExpression &&
-                    !((DeclarationExpression) expression).isMultipleAssignmentDeclaration()) {
-                    lexicalNames.add(((DeclarationExpression) expression).getVariableExpression().getName());
-                }
+            if (statement.getLineNumber() > 0 && statement.getLineNumber() <= this.preludeLines) {
+                prefix.add(statement);
+            } else {
+                body.add(statement);
             }
         }
-        exported.removeAll(lexicalNames);
+        if (!this.inputNames.isEmpty()) {
+            // Resolve the script without the generated declarations. Only free names need a
+            // binding local. A block local, loop variable or closure parameter owns its name.
+            BlockStatement scriptBody = new BlockStatement(body, new VariableScope());
+            run.setCode(scriptBody);
+            new VariableScopeVisitor(source).visitClass(node);
+            exported.retainAll(scriptBody.getVariableScope().getReferencedClassVariables().keySet());
+            exported.removeAll(scriptBody.getVariableScope().getDeclaredVariables().keySet());
+            prefix.removeIf(statement -> {
+                if (statement instanceof ExpressionStatement &&
+                    ((ExpressionStatement) statement).getExpression() instanceof DeclarationExpression declaration) {
+                    String name = declaration.getVariableExpression().getName();
+                    return this.inputNames.contains(name) && !exported.contains(name);
+                }
+                return false;
+            });
+        }
         Set<String> declared = new LinkedHashSet<>(this.inputNames);
         original.visit(new CodeVisitorSupport() {
             @Override
@@ -133,19 +146,6 @@ final class ScriptSessionCustomizer extends CompilationCustomizer {
                 super.visitBinaryExpression(expression);
             }
         });
-        for (Statement statement : original.getStatements()) {
-            if (statement.getLineNumber() > 0 && statement.getLineNumber() <= this.preludeLines) {
-                if (statement instanceof ExpressionStatement &&
-                    ((ExpressionStatement) statement).getExpression() instanceof DeclarationExpression &&
-                    lexicalNames.contains(((DeclarationExpression) ((ExpressionStatement) statement)
-                            .getExpression()).getVariableExpression().getName())) {
-                    continue;
-                }
-                prefix.add(statement);
-                continue;
-            }
-            body.add(statement);
-        }
         declarations.forEach((name, variable) -> {
             DeclarationExpression declaration = new DeclarationExpression(variable,
                     Token.newSymbol(Types.ASSIGN, -1, -1), EmptyExpression.INSTANCE);

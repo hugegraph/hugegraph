@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.script.Bindings;
+import javax.script.Compilable;
 import javax.script.CompiledScript;
 import javax.script.ScriptContext;
 import javax.script.ScriptException;
@@ -47,6 +48,7 @@ import javax.script.SimpleBindings;
 import javax.script.SimpleScriptContext;
 
 import org.apache.hugegraph.security.script.PolicyScriptEngine;
+import org.apache.hugegraph.security.script.PolicyScriptEngines;
 import org.apache.hugegraph.security.script.ScriptBindings;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.security.script.ScriptElementView;
@@ -61,6 +63,27 @@ import org.mockito.Mockito;
 import org.junit.Test;
 
 public class PolicyScriptEngineTest {
+
+    @Test
+    public void testStartupProbeRequiresPolicyRejection() throws Exception {
+        for (ScriptExecutionProfile profile : ScriptExecutionProfile.values()) {
+            try (PolicyScriptEngine engine = new PolicyScriptEngine(profile)) {
+                PolicyScriptEngines.verifyRejection(engine);
+            }
+        }
+        Compilable permissive = Mockito.mock(Compilable.class);
+        Assert.assertThrows(IllegalStateException.class, () -> PolicyScriptEngines.verifyRejection(permissive));
+        for (String message : List.of("SCRIPT_COMPILE_TIMEOUT", "SCRIPT_COMPILE_OVERLOADED",
+                                     "SCRIPT_COMPILE_INTERRUPTED", "SCRIPT_EXECUTION_FAILED",
+                                     "SCRIPT_COMPILE_DENIED", "SCRIPT_COMPILE_DENIED: unrelated syntax error",
+                                     "SCRIPT_COMPILE_DENIED: SCRIPT_METHOD_DENIED: java.lang.String#intern")) {
+            Compilable compiler = Mockito.mock(Compilable.class);
+            ScriptException failure = new ScriptException(message);
+            Mockito.when(compiler.compile(Mockito.anyString())).thenThrow(failure);
+            Assert.assertSame(failure, Assert.assertThrows(ScriptException.class,
+                    () -> PolicyScriptEngines.verifyRejection(compiler)));
+        }
+    }
 
     @Test
     public void testEngineRejectsAstTestBeforeSideEffect() throws Exception {
@@ -429,6 +452,28 @@ public class PolicyScriptEngineTest {
             Assert.assertEquals(1, script.eval(new SimpleBindings(Map.of("extra", 2))));
             Assert.assertEquals(1, script.eval(new SimpleBindings(Map.of("unused", 3))));
             Assert.assertEquals(1, script.eval(new SimpleBindings()));
+        }
+    }
+
+    @Test
+    public void testCompiledSessionIgnoresBindingsShadowedByNestedLocals() throws Exception {
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY, true)) {
+            for (String source : List.of("if (true) { def counter = 1; counter++ }; 1",
+                                         "for (int counter = 0; counter < 1; counter++) { }; 1",
+                                         "[1].collect { int counter -> counter }.get(0)",
+                                         "[1].collect { def counter = it; counter }.get(0)")) {
+                for (CompiledScript script : List.of(engine.compile(source),
+                                                     engine.compile(source, new SimpleBindings()))) {
+                    SimpleBindings state = new SimpleBindings();
+                    state.put("counter", 7);
+                    Assert.assertEquals(source, 1, script.eval(state));
+                    Assert.assertEquals(source, 7, state.get("counter"));
+                }
+            }
+            SimpleBindings state = new SimpleBindings();
+            state.put("counter", 7);
+            Assert.assertEquals(8, engine.eval("[1].each { counter += 1 }; counter", state));
+            Assert.assertEquals(8, state.get("counter"));
         }
     }
 

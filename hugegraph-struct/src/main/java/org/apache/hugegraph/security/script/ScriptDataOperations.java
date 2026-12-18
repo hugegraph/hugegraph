@@ -571,6 +571,16 @@ public final class ScriptDataOperations {
 
     // The compiler selects the single-item or bulk overload before the assignment.
     @SuppressWarnings("unchecked")
+    public static <T> Collection<T> plus(Collection<T> left, Object right) {
+        return (Collection<T>) collectionPlus(left, right, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> Collection<T> plus(Collection<T> left, Iterable<?> right) {
+        return (Collection<T>) collectionPlus(left, right, true);
+    }
+
+    @SuppressWarnings("unchecked")
     public static <T> List<T> plus(List<T> left, Object right) {
         return (List<T>) collectionPlus(left, right, false);
     }
@@ -628,7 +638,17 @@ public final class ScriptDataOperations {
 
     @SuppressWarnings("unchecked")
     public static <T> T[] plus(T[] left, Object right) {
-        return (T[]) plus((Object) left, right);
+        return (T[]) plus(left, right, left.getClass(), Object.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> T[] plus(T[] left, Object[] right) {
+        return (T[]) plus(left, right, left.getClass(), Object[].class);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> T[] plus(T[] left, Iterable<?> right) {
+        return (T[]) plus(left, right, left.getClass(), Iterable.class);
     }
 
     @SuppressWarnings("unchecked")

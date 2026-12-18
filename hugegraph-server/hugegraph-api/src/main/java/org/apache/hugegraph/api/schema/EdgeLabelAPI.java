@@ -117,7 +117,9 @@ public class EdgeLabelAPI extends API {
         boolean append = checkAndParseAction(action);
 
         HugeGraph g = graph(manager, graphSpace, graph);
-        if (jsonEdgeLabel.edgeLabelType != null) {
+        // Older Java clients serialize NORMAL even for partial updates with no requested type.
+        // append() and eliminate() always edit the stored label and cannot change its type.
+        if (jsonEdgeLabel.edgeLabelType != null && !jsonEdgeLabel.edgeLabelType.normal()) {
             EdgeLabelType storedType = g.schema().getEdgeLabel(name).edgeLabelType();
             E.checkArgument(storedType == jsonEdgeLabel.edgeLabelType,
                             "The edge label type is %s, but the update specifies %s",

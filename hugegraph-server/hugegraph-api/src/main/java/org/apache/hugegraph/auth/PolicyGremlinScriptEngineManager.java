@@ -27,6 +27,7 @@ import javax.script.ScriptException;
 import javax.script.SimpleBindings;
 
 import org.apache.hugegraph.security.script.PolicyScriptEngine;
+import org.apache.hugegraph.security.script.PolicyScriptEngines;
 import org.apache.hugegraph.security.script.ScriptExecutionProfile;
 import org.apache.tinkerpop.gremlin.jsr223.CachedGremlinScriptEngineManager;
 import org.apache.tinkerpop.gremlin.jsr223.GremlinScriptEngine;
@@ -58,12 +59,7 @@ public final class PolicyGremlinScriptEngineManager extends CachedGremlinScriptE
             if (!Integer.valueOf(2).equals(result)) {
                 throw new IllegalStateException("Script policy startup check failed");
             }
-            try {
-                this.engine.eval("System.getProperty('java.version')", new SimpleBindings());
-                throw new IllegalStateException("Script policy rejection check failed");
-            } catch (ScriptException expected) {
-                // The harmless probe must fail at compilation.
-            }
+            PolicyScriptEngines.verifyRejection(this.engine);
             this.engine.setBindings(globals, ScriptContext.GLOBAL_SCOPE);
             if (sessionBindings != null) {
                 this.engine.setBindings(sessionBindings, ScriptContext.ENGINE_SCOPE);

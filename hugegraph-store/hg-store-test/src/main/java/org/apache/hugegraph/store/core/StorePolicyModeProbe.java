@@ -18,6 +18,7 @@
 package org.apache.hugegraph.store.core;
 
 import java.awt.Point;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
@@ -35,6 +36,7 @@ import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.serializer.BinaryElementSerializer;
 import org.apache.hugegraph.store.business.BusinessHandlerImpl;
 import org.apache.hugegraph.store.business.GraphStoreIterator;
+import org.apache.hugegraph.store.business.MultiPartitionIterator;
 import org.apache.hugegraph.store.grpc.Graphpb;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
@@ -84,11 +86,11 @@ public final class StorePolicyModeProbe {
             failingClose.closeFailure = new IllegalStateException("close failed");
             try (GraphStoreIterator<?> iterator = iterator(failingClose, "1")) {
                 IllegalStateException failure = Assert.assertThrows(IllegalStateException.class, iterator::hasNext);
-                RuntimeException closeFailure = failingClose.closeFailure;
-                failingClose.closeFailure = null;
                 Assert.assertTrue(failure.getCause().getCause().getMessage().contains("condition must return Boolean"));
-                Assert.assertArrayEquals(new Throwable[]{closeFailure}, failure.getSuppressed());
+                Assert.assertArrayEquals(new Throwable[]{failingClose.closeFailure}, failure.getSuppressed());
             }
+            Assert.assertEquals(1, failingClose.closes);
+            verifyPartitionCleanupFailure();
             verifyRealBinaryProperties();
             verifyRealBinaryCollectionProperties();
             System.out.println("STORE_POLICY_VERIFIED " + ScriptPolicyRuntime.mode().configValue());
@@ -258,7 +260,24 @@ public final class StorePolicyModeProbe {
         }
     }
 
-    private static GraphStoreIterator<?> iterator(FakeRows rows, String source) {
+    private static void verifyPartitionCleanupFailure() {
+        FakeRows child = new FakeRows();
+        // Keep a row available so it is the filter failure that triggers cleanup.
+        child.rowCount = 2;
+        child.closeFailure = new IllegalStateException("partition close failed");
+        ScanIterator partitions = MultiPartitionIterator.of(new ArrayList<>(List.of(1)), (id, position) -> child);
+        IllegalStateException failure = Assert.assertThrows(IllegalStateException.class, () -> {
+            try (GraphStoreIterator<?> filter = iterator(partitions, "1")) {
+                filter.hasNext();
+            }
+        });
+        Assert.assertEquals("Store filter evaluation failed", failure.getMessage());
+        Assert.assertEquals(1, failure.getSuppressed().length);
+        Assert.assertSame(child.closeFailure, failure.getSuppressed()[0].getCause());
+        Assert.assertEquals(1, child.closes);
+    }
+
+    private static GraphStoreIterator<?> iterator(ScanIterator rows, String source) {
         return new GraphStoreIterator<>(rows, request(source)) {
             @Override
             public BaseElement parseEntry(BackendColumn column, boolean vertex) {
@@ -275,7 +294,9 @@ public final class StorePolicyModeProbe {
     }
 
     private static final class FakeRows implements ScanIterator {
+        int rowCount = 1;
         int read;
+        int closes;
         boolean closed;
         RuntimeException closeFailure;
         final byte[] name;
@@ -292,7 +313,7 @@ public final class StorePolicyModeProbe {
 
         @Override
         public boolean hasNext() {
-            return read == 0;
+            return read < rowCount;
         }
 
         @Override
@@ -309,6 +330,7 @@ public final class StorePolicyModeProbe {
 
         @Override
         public void close() {
+            closes++;
             closed = true;
             if (closeFailure != null) {
                 throw closeFailure;

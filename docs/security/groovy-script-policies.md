@@ -14,6 +14,10 @@ Only these two values are accepted. The earlier development names `combined` and
 `-Dhugegraph.script.security.mode=policy` on Server and on Store nodes that evaluate
 scan filters. A missing property selects `legacy`; changing modes requires a restart.
 
+In `policy` mode, Server and Store check the compiler at startup. A negative probe must
+be rejected by the policy at compile time. A successful compilation, a timeout,
+an overloaded compiler or an unrelated compilation error fails initialization.
+
 The policies cover three execution profiles:
 
 - `QUERY`: Gremlin requests and jobs, including authorized schema operations.
@@ -67,6 +71,17 @@ Authentication revocation and authorization refresh for an existing WebSocket
 connection require separate authentication lifecycle support. Script policies do
 not add token revocation or refresh a Session owner's role after a role change.
 
+## Compatibility with existing clients
+
+Session bindings are initialized for names used outside local declarations.
+Adding a binding with the same name as a block local, loop variable or closure
+parameter leaves that local scope and the external value independent.
+
+For REST edge-label append and eliminate requests in both modes, the stored
+type is authoritative. Older Java clients send `edgelabel_type: NORMAL` on
+partial updates. This default and an omitted type both preserve the stored
+type. Other explicit types must match the stored label. Creation is unchanged.
+
 ## Shared runtime
 
 The shared runtime is packaged in the existing `hugegraph-struct` artifact. Java package names remain
@@ -114,9 +129,14 @@ collection load factors and dynamic multidimensional array allocation are reject
 
 Concatenation checks the estimated output size before copying text, arrays or
 collections. The bridge retains Groovy's selected overload, including null string
-receivers, single-element Object arguments and primitive-array conversion. Typed
-integer powers check magnitude growth before Groovy can allocate a BigInteger;
-the generic Number power path retains its floating-point conversion behavior.
+receivers, single-element Object arguments and primitive-array conversion.
+For `Collection` and object-array variables, `+=` appends an `Object` argument
+as one item even when it holds a collection. An `Iterable` argument adds its
+elements individually.
+
+Typed integer powers check magnitude growth before Groovy can allocate a
+BigInteger. The generic Number power path retains its floating-point conversion
+behavior.
 Text preflight counts repeated aliases on each rendered occurrence and limits
 visitation before native formatting. Groovy owns compound-assignment lvalue
 memoization, including receiver and subscript evaluation.
@@ -233,8 +253,9 @@ safely expose. Filters using other properties can still process the row.
 
 Closing a scan request stream signals a half-close. The server can still deliver
 results within the response credit already granted. Cancel the RPC to stop an
-active filter. Filter failures terminate the response and release its iterator;
-the current Store lifecycle preserves the original failure and cleanup failures.
+active filter. A filter failure terminates the response. The iterator releases
+its delegate once and attaches a cleanup failure to the original error even
+when the observer also closes the scan.
 
 ## Validation
 

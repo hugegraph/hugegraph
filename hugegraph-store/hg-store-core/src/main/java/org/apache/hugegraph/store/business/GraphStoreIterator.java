@@ -89,6 +89,7 @@ public class GraphStoreIterator<T> extends AbstractSelectIterator
     private PolicyScriptEngine policyEngine;
     private BaseElement current;
     private Exception stopCause;
+    private boolean closed;
 
     public GraphStoreIterator(ScanIterator iterator,
                               ScanPartitionRequest scanRequest) {
@@ -213,7 +214,7 @@ public class GraphStoreIterator<T> extends AbstractSelectIterator
 
     private void closeAfterFailure(Throwable failure) {
         try {
-            this.iter.close();
+            this.closeOnce();
         } catch (RuntimeException | Error closeFailure) {
             if (closeFailure != failure && closeFailure != failure.getCause()) {
                 failure.addSuppressed(closeFailure);
@@ -408,7 +409,17 @@ public class GraphStoreIterator<T> extends AbstractSelectIterator
 
     @Override
     public void close() {
-        iter.close();
+        this.closeOnce();
+    }
+
+    private synchronized void closeOnce() {
+        if (this.closed) {
+            return;
+        }
+        // The observer also closes after a filter failure. A partition iterator
+        // rethrows its first cleanup failure even after releasing its child.
+        this.closed = true;
+        this.iter.close();
     }
 
     public Exception getStopCause() {

@@ -20,6 +20,7 @@ package org.apache.hugegraph.store.node;
 import javax.script.ScriptException;
 import javax.script.SimpleBindings;
 
+import org.apache.hugegraph.security.script.PolicyScriptEngine;
 import org.apache.hugegraph.security.script.PolicyScriptEngines;
 import org.apache.hugegraph.security.script.ScriptExecutionProfile;
 import org.apache.hugegraph.security.script.ScriptPolicyMonitor;
@@ -53,19 +54,12 @@ public class StoreNodeApplication {
         ScriptPolicyRuntime.validateSecurityManager();
         if (ScriptPolicyRuntime.enabled()) {
             try {
-                Object result = PolicyScriptEngines.get(
-                        ScriptExecutionProfile.STORE_FILTER)
-                        .eval("true", new SimpleBindings());
+                PolicyScriptEngine engine = PolicyScriptEngines.get(ScriptExecutionProfile.STORE_FILTER);
+                Object result = engine.eval("true", new SimpleBindings());
                 if (!Boolean.TRUE.equals(result)) {
                     throw new IllegalStateException("Store script policy startup check failed");
                 }
-                try {
-                    PolicyScriptEngines.get(ScriptExecutionProfile.STORE_FILTER)
-                                       .eval("System.getProperty('java.version')", new SimpleBindings());
-                    throw new IllegalStateException("Store script policy rejection check failed");
-                } catch (ScriptException expected) {
-                    // The harmless probe must fail at compilation.
-                }
+                PolicyScriptEngines.verifyRejection(engine);
             } catch (ScriptException e) {
                 throw new IllegalStateException("Store script policy startup check failed", e);
             }

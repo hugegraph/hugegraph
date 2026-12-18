@@ -20,6 +20,7 @@ package org.apache.hugegraph.security.script;
 import java.util.EnumMap;
 import java.util.Map;
 
+import javax.script.Compilable;
 import javax.script.ScriptException;
 import javax.script.SimpleBindings;
 
@@ -33,6 +34,22 @@ public final class PolicyScriptEngines {
 
     public static synchronized PolicyScriptEngine get(ScriptExecutionProfile profile) {
         return ENGINES.computeIfAbsent(profile, PolicyScriptEngine::new);
+    }
+
+    /** A failed compilation is only a successful probe if policy rejected the requested method. */
+    public static void verifyRejection(Compilable compiler) throws ScriptException {
+        try {
+            compiler.compile("System.getProperty('java.version')");
+        } catch (ScriptException failure) {
+            String message = failure.getMessage();
+            if (message != null && message.startsWith("SCRIPT_COMPILE_DENIED: ") &&
+                (message.contains("SCRIPT_METHOD_DENIED: java.lang.System#getProperty") ||
+                 message.contains("SCRIPT_EXPRESSION_DENIED: static receiver java.lang.System"))) {
+                return;
+            }
+            throw failure;
+        }
+        throw new IllegalStateException("Script policy rejection check failed");
     }
 
     public static synchronized void initializeServer() {
