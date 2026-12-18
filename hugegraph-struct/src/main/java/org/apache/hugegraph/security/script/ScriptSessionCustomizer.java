@@ -18,19 +18,17 @@
 package org.apache.hugegraph.security.script;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ClassCodeExpressionTransformer;
 import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.CodeVisitorSupport;
+import org.codehaus.groovy.ast.DynamicVariable;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.VariableScope;
-import org.codehaus.groovy.ast.Variable;
 import org.codehaus.groovy.ast.expr.ArgumentListExpression;
 import org.codehaus.groovy.ast.expr.BinaryExpression;
 import org.codehaus.groovy.ast.expr.ConstantExpression;
@@ -82,7 +80,6 @@ final class ScriptSessionCustomizer extends CompilationCustomizer {
         BlockStatement original = (BlockStatement) run.getCode();
         List<Statement> prefix = new ArrayList<>();
         List<Statement> body = new ArrayList<>();
-        Map<String, VariableExpression> declarations = new LinkedHashMap<>();
         Set<String> exported = new LinkedHashSet<>(this.inputNames);
         for (Statement statement : original.getStatements()) {
             if (statement.getLineNumber() > 0 && statement.getLineNumber() <= this.preludeLines) {
@@ -91,39 +88,26 @@ final class ScriptSessionCustomizer extends CompilationCustomizer {
                 body.add(statement);
             }
         }
-        if (!this.inputNames.isEmpty()) {
-            // Resolve the script without the generated declarations. Only free names need a
-            // binding local. A block local, loop variable or closure parameter owns its name.
-            BlockStatement scriptBody = new BlockStatement(body, new VariableScope());
-            run.setCode(scriptBody);
-            new VariableScopeVisitor(source).visitClass(node);
-            exported.retainAll(scriptBody.getVariableScope().getReferencedClassVariables().keySet());
-            exported.removeAll(scriptBody.getVariableScope().getDeclaredVariables().keySet());
-            prefix.removeIf(statement -> {
-                if (statement instanceof ExpressionStatement &&
-                    ((ExpressionStatement) statement).getExpression() instanceof DeclarationExpression declaration) {
-                    String name = declaration.getVariableExpression().getName();
-                    return this.inputNames.contains(name) && !exported.contains(name);
+        // Resolve the original script first. A name can refer to a session input in
+        // one scope and to a local or closure parameter in another.
+        BlockStatement scriptBody = new BlockStatement(body, new VariableScope());
+        run.setCode(scriptBody);
+        new VariableScopeVisitor(source).visitClass(node);
+        exported.retainAll(scriptBody.getVariableScope().getReferencedClassVariables().keySet());
+        prefix.removeIf(statement -> {
+            if (statement instanceof ExpressionStatement &&
+                ((ExpressionStatement) statement).getExpression() instanceof DeclarationExpression declaration) {
+                String name = declaration.getVariableExpression().getName();
+                if (this.inputNames.contains(name)) {
+                    if (!exported.contains(name)) {
+                        return true;
+                    }
+                    declaration.setLeftExpression(sessionLocal(name));
                 }
-                return false;
-            });
-        }
-        Set<String> declared = new LinkedHashSet<>(this.inputNames);
-        original.visit(new CodeVisitorSupport() {
-            @Override
-            public void visitClosureExpression(ClosureExpression closure) {
-                // Closure locals have their own scope and never create session bindings here.
             }
-
-            @Override
-            public void visitDeclarationExpression(DeclarationExpression declaration) {
-                if (!declaration.isMultipleAssignmentDeclaration()) {
-                    declared.add(declaration.getVariableExpression().getName());
-                }
-                super.visitDeclarationExpression(declaration);
-            }
+            return false;
         });
-        original.visit(new CodeVisitorSupport() {
+        scriptBody.visit(new CodeVisitorSupport() {
             @Override
             public void visitClosureExpression(ClosureExpression closure) {
                 // A closure can still mutate an already declared/session variable.
@@ -133,30 +117,26 @@ final class ScriptSessionCustomizer extends CompilationCustomizer {
             public void visitBinaryExpression(BinaryExpression expression) {
                 if (!(expression instanceof DeclarationExpression) &&
                     expression.getOperation().getType() == Types.ASSIGN &&
-                    expression.getLeftExpression() instanceof VariableExpression) {
-                    VariableExpression variable = (VariableExpression) expression.getLeftExpression();
-                    if (!declared.contains(variable.getName())) {
-                        if (variable.getName().startsWith("__hg")) {
-                            throw new SecurityException("SCRIPT_SESSION_VARIABLE_DENIED");
-                        }
-                        declarations.putIfAbsent(variable.getName(), variable);
-                        exported.add(variable.getName());
+                    expression.getLeftExpression() instanceof VariableExpression variable &&
+                    variable.getAccessedVariable() instanceof DynamicVariable) {
+                    String name = variable.getName();
+                    if (name.startsWith("__hg")) {
+                        throw new SecurityException("SCRIPT_SESSION_VARIABLE_DENIED");
+                    }
+                    if (exported.add(name)) {
+                        DeclarationExpression declaration = new DeclarationExpression(sessionLocal(name),
+                                Token.newSymbol(Types.ASSIGN, -1, -1), EmptyExpression.INSTANCE);
+                        prefix.add(new ExpressionStatement(declaration));
                     }
                 }
                 super.visitBinaryExpression(expression);
             }
         });
-        declarations.forEach((name, variable) -> {
-            DeclarationExpression declaration = new DeclarationExpression(variable,
-                    Token.newSymbol(Types.ASSIGN, -1, -1), EmptyExpression.INSTANCE);
-            declaration.setSourcePosition(variable);
-            prefix.add(new ExpressionStatement(declaration));
-        });
         BlockStatement cleanup = new BlockStatement();
         for (String name : exported) {
             MethodCallExpression binding = binding();
             MethodCallExpression save = new MethodCallExpression(binding, "setVariable",
-                    new ArgumentListExpression(new ConstantExpression(name), new VariableExpression(name)));
+                    new ArgumentListExpression(new ConstantExpression(name), sessionLocal(name)));
             // Only compiler-generated calls receive this trusted source position.
             save.setLineNumber(1);
             MethodCallExpression assigned = new MethodCallExpression(binding(), "hasVariable",
@@ -165,33 +145,16 @@ final class ScriptSessionCustomizer extends CompilationCustomizer {
             cleanup.addStatement(new IfStatement(new BooleanExpression(assigned),
                     new ExpressionStatement(save), EmptyStatement.INSTANCE));
         }
-        prefix.add(new TryCatchStatement(new BlockStatement(body, new VariableScope()), cleanup));
-        run.setCode(new BlockStatement(prefix, original.getVariableScope()));
-        new VariableScopeVisitor(source).visitClass(node);
-        Map<String, Variable> sessionVariables = new LinkedHashMap<>();
-        for (Statement statement : prefix) {
-            if (statement instanceof ExpressionStatement &&
-                ((ExpressionStatement) statement).getExpression() instanceof DeclarationExpression) {
-                VariableExpression variable = ((DeclarationExpression) ((ExpressionStatement) statement)
-                        .getExpression()).getVariableExpression();
-                if (exported.contains(variable.getName())) {
-                    sessionVariables.put(variable.getName(), variable);
-                }
-            }
-        }
-        run.getCode().visit(new ClassCodeExpressionTransformer() {
+        scriptBody.visit(new ClassCodeExpressionTransformer() {
             @Override
             protected SourceUnit getSourceUnit() {
                 return source;
             }
 
             private boolean sessionVariable(Expression expression) {
-                if (!(expression instanceof VariableExpression)) {
-                    return false;
-                }
-                VariableExpression variable = (VariableExpression) expression;
-                return sessionVariables.containsKey(variable.getName()) &&
-                       variable.getAccessedVariable() == sessionVariables.get(variable.getName());
+                return expression instanceof VariableExpression variable &&
+                       variable.getAccessedVariable() instanceof DynamicVariable &&
+                       exported.contains(variable.getName());
             }
 
             @Override
@@ -201,32 +164,34 @@ final class ScriptSessionCustomizer extends CompilationCustomizer {
                     ((ClosureExpression) expression).getCode().visit(this);
                     return expression;
                 }
-                Expression transformed = super.transform(expression);
+                if (this.sessionVariable(expression)) {
+                    return sessionLocal(((VariableExpression) expression).getName());
+                }
+                // Capture the public name before replacing free references with generated locals.
                 VariableExpression assigned = null;
                 boolean postfix = false;
-                if (transformed instanceof BinaryExpression && !(transformed instanceof DeclarationExpression)) {
-                    BinaryExpression binary = (BinaryExpression) transformed;
+                if (expression instanceof BinaryExpression binary && !(expression instanceof DeclarationExpression)) {
                     if (Set.of("=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=")
-                            .contains(binary.getOperation().getText()) && this.sessionVariable(binary.getLeftExpression())) {
+                            .contains(binary.getOperation().getText()) &&
+                        this.sessionVariable(binary.getLeftExpression())) {
                         assigned = (VariableExpression) binary.getLeftExpression();
                     }
-                } else if (transformed instanceof PrefixExpression &&
-                           this.sessionVariable(((PrefixExpression) transformed).getExpression())) {
-                    assigned = (VariableExpression) ((PrefixExpression) transformed).getExpression();
-                } else if (transformed instanceof PostfixExpression &&
-                           this.sessionVariable(((PostfixExpression) transformed).getExpression())) {
-                    assigned = (VariableExpression) ((PostfixExpression) transformed).getExpression();
+                } else if (expression instanceof PrefixExpression unary &&
+                           this.sessionVariable(unary.getExpression())) {
+                    assigned = (VariableExpression) unary.getExpression();
+                } else if (expression instanceof PostfixExpression unary &&
+                           this.sessionVariable(unary.getExpression())) {
+                    assigned = (VariableExpression) unary.getExpression();
                     postfix = true;
                 }
+                Expression transformed = super.transform(expression);
                 if (assigned == null) {
                     return transformed;
                 }
                 ArgumentListExpression arguments = new ArgumentListExpression(binding(),
                         new ConstantExpression(assigned.getName()), transformed);
                 if (postfix) {
-                    VariableExpression current = new VariableExpression(assigned.getName(), assigned.getOriginType());
-                    current.setAccessedVariable(assigned.getAccessedVariable());
-                    arguments.addExpression(current);
+                    arguments.addExpression(sessionLocal(assigned.getName()));
                 }
                 MethodCallExpression record = new MethodCallExpression(
                         new ClassExpression(ClassHelper.make(ScriptSessionState.class)),
@@ -235,7 +200,15 @@ final class ScriptSessionCustomizer extends CompilationCustomizer {
                 return record;
             }
         });
+        prefix.add(new TryCatchStatement(scriptBody, cleanup));
+        run.setCode(new BlockStatement(prefix, original.getVariableScope()));
         new VariableScopeVisitor(source).visitClass(node);
+    }
+
+    // Only these compiler-created references use the reserved prefix. User nodes
+    // retain their source locations and remain subject to ScriptExpressionGuard.
+    private static VariableExpression sessionLocal(String name) {
+        return new VariableExpression("__hgSession_" + name);
     }
 
     private static MethodCallExpression binding() {

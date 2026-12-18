@@ -75,7 +75,8 @@ not add token revocation or refresh a Session owner's role after a role change.
 
 Session bindings are initialized for names used outside local declarations.
 Adding a binding with the same name as a block local, loop variable or closure
-parameter leaves that local scope and the external value independent.
+parameter leaves that local scope and the external value independent, even
+when the script also reads or updates the binding outside that scope.
 
 For REST edge-label append and eliminate requests in both modes, the stored
 type is authoritative. Older Java clients send `edgelabel_type: NORMAL` on

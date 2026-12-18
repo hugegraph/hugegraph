@@ -478,6 +478,32 @@ public class PolicyScriptEngineTest {
     }
 
     @Test
+    public void testMixedSessionAndLocalReferences() throws Exception {
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY, true)) {
+            SimpleBindings state = new SimpleBindings();
+            state.put("counter", 7);
+            for (String source : List.of("if (true) { def counter = 1; counter++ }; counter",
+                                         "for (int counter = 0; counter < 1; counter++) { }; counter",
+                                         "[1].collect { int counter -> counter + 1 }; counter",
+                                         "[1].each { def counter = it; counter++ }; counter")) {
+                CompiledScript script = engine.compile(source, state);
+                Assert.assertEquals(source, 7, script.eval(state));
+                Assert.assertEquals(source, 7, state.get("counter"));
+            }
+            Assert.assertEquals(7, engine.eval("if (true) { def counter = 2 }; counter++", state));
+            Assert.assertEquals(8, state.get("counter"));
+            Assert.assertEquals(9, engine.eval("[1].each { counter += it }; " +
+                                               "[2].each { int counter -> counter + 1 }; counter", state));
+            Assert.assertEquals(Map.of("counter", 9), state);
+            Assert.assertThrows(ScriptException.class, () -> engine.eval("counter + __hgSession_counter", state));
+
+            SimpleBindings fresh = new SimpleBindings();
+            Assert.assertEquals(4, engine.eval("if (true) { def x = 1 }; x = 4; x", fresh));
+            Assert.assertEquals(Map.of("x", 4), fresh);
+        }
+    }
+
+    @Test
     public void testCompiledSessionKeepsAnAddedBindingWhenAssignmentIsSkipped() throws Exception {
         try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY, true)) {
             String source = "if (false) { value = 1 }; 1";
