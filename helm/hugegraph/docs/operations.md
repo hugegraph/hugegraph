@@ -436,7 +436,10 @@ continuing maintenance.
 Preserve volumes and recorded member identities during recovery. Deleting a
 RocksDB lock file or assigning an empty volume does not recover shard data.
 The chart does not provide backup or automatic disk-loss recovery; keep backups
-outside the data PVs and validate recovery separately.
+outside the data PVs and validate recovery separately. A logical graph backup
+through SeaTunnel is described in the
+[backup and restore guide](https://hugegraph.apache.org/docs/quickstart/hugegraph/hugegraph-helm-backup/);
+it protects graph data and Schema, not PD metadata, Raft membership or volumes.
 
 ## PD metadata namespace
 

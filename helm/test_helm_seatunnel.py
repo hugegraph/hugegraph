@@ -18,6 +18,7 @@
 
 import base64
 import importlib.util
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -515,6 +516,69 @@ class SeaTunnelChartTest(unittest.TestCase):
                         {"affinity": []}, {"priorityClassName": 1}):
             with self.subTest(invalid=invalid):
                 self.assertNotEqual(0, self.render(invalid).returncode)
+
+    def test_backup_plan_writes_one_job_per_label_with_schema_mapping(self):
+        path = CHART / "examples/seatunnel/backup/backup-plan.py"
+        spec = importlib.util.spec_from_file_location("backup_plan", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        schema = {
+            "propertykeys": [
+                {"name": "name", "data_type": "TEXT"},
+                {"name": "age", "data_type": "INT"},
+                {"name": "since", "data_type": "DATE"},
+            ],
+            "vertexlabels": [
+                {"name": "person", "id_strategy": "PRIMARY_KEY",
+                 "primary_keys": ["name"], "properties": ["name", "age"]},
+            ],
+            "edgelabels": [
+                {"name": "knows", "frequency": "MULTIPLE", "source_label": "person",
+                 "target_label": "person", "properties": ["since"], "sort_keys": ["since"]},
+            ],
+            "indexlabels": [],
+        }
+        with tempfile.TemporaryDirectory(prefix="backup-plan-") as directory:
+            out = Path(directory)
+            with mock.patch.object(module, "fetch_schema", return_value=schema):
+                with mock.patch("sys.argv", [str(path), "export", "--graph-url",
+                                             "http://server/graphspaces/DEFAULT/graphs/graph_a",
+                                             "--backup-dir", "/tmp/graph_a",
+                                             "--out", str(out / "export")]):
+                    module.main()
+                with mock.patch("sys.argv", [str(path), "restore", "--graph-url",
+                                             "http://server/graphspaces/DEFAULT/graphs/graph_a",
+                                             "--backup-dir", "/tmp/graph_a",
+                                             "--target-graph", "graph_b",
+                                             "--out", str(out / "restore")]):
+                    module.main()
+
+            export_files = sorted(item.name for item in (out / "export").iterdir())
+            self.assertEqual(["edges_knows.conf", "schema.json", "vertices_person.conf"],
+                             export_files)
+            saved = json.loads((out / "export" / "schema.json").read_text())
+            self.assertEqual(schema, saved)
+
+            export = (out / "export" / "vertices_person.conf").read_text()
+            self.assertIn('path = "/tmp/graph_a/vertices/person"', export)
+            self.assertIn("single_file_mode = true", export)
+            self.assertNotIn("file_name_expression", export)
+            self.assertNotIn("is_enable_transaction", export)
+
+            restore = (out / "restore" / "vertices_person.conf").read_text()
+            self.assertIn('path = "/tmp/graph_a/vertices/person"', restore)
+            self.assertIn('"~id" = string', restore)
+            self.assertIn('"age" = int', restore)
+            self.assertIn("idStrategy = PRIMARY_KEY", restore)
+            self.assertIn('idFields = ["name"]', restore)
+            self.assertIn("properties = [\"name\", \"age\"]", restore)
+
+            edge = (out / "restore" / "edges_knows.conf").read_text()
+            self.assertIn("frequency = MULTIPLE", edge)
+            self.assertIn('sortKeys = ["since"]', edge)
+            self.assertIn('sourceConfig { label = "person", idFields = ["~source_id"] }', edge)
+            self.assertIn('"~target_id" = string', edge)
+            self.assertIn('"since" = timestamp', edge)
 
     def test_packaged_chart_has_both_modes_without_seatunnel_dependency(self):
         with tempfile.TemporaryDirectory(prefix="seatunnel-package-") as directory:

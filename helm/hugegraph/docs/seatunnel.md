@@ -298,6 +298,12 @@ Use an existing source graph A and an empty graph B in another environment.
 Copy **Schema, then vertices, then edges**. Sink auto-schema mapping cannot
 replace copying the complete source Schema, indexes and IDs.
 
+The Sink applies every mapping in a job to every row of that job, so a job that
+reads several labels writes rows with another label's mapping. Split the work by
+label: one job per label, as [backup-plan.py](../examples/seatunnel/backup/backup-plan.py)
+does for the whole-graph export and restore flow in the
+[backup and restore guide](https://hugegraph.apache.org/docs/quickstart/hugegraph/hugegraph-helm-backup/).
+
 Create `graph_b` through the native API, then run
 [copy-schema.py](../examples/seatunnel/clone/copy-schema.py). It copies property
 keys, vertex labels, edge labels and indexes with source Schema IDs while the

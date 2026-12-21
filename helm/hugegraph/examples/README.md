@@ -172,3 +172,9 @@ SeaTunnel/Vermeer HTTP defaults to NodePort in easy mode and ClusterIP in strict
 mode; login stays required and peer channels stay internal. Entry commands and
 overrides are in the [SeaTunnel](../docs/seatunnel.md) and
 [Vermeer](../docs/vermeer.md#optional-native-administration) guides.
+
+[seatunnel/backup/backup-plan.py](seatunnel/backup/backup-plan.py) writes one
+SeaTunnel job per label to export a whole graph or restore it into an empty graph.
+See the [backup and restore
+guide](https://hugegraph.apache.org/docs/quickstart/hugegraph/hugegraph-helm-backup/)
+for the surrounding steps and limits.

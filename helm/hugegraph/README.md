@@ -119,6 +119,10 @@ with a newly generated 6-character password in `easy` or 16 characters in `stric
 existing Secret, including credentials created by older releases. Container
 security and scheduling options follow the other components; see the
 [SeaTunnel deployment guide](docs/seatunnel.md) for configuration and limits.
+The chart provides no backup Job, schedule or storage. See
+[Backup and restore](https://hugegraph.apache.org/docs/quickstart/hugegraph/hugegraph-helm-backup/)
+for the supported whole-graph export and restore procedure, and
+`examples/seatunnel/backup/backup-plan.py` for the job generator.
 
 </details>
 
@@ -322,6 +326,9 @@ with `-f`; see [values.yaml](values.yaml) for all fields and their comments.
 
 - [Operations](docs/operations.md): credentials, probes, upgrades, membership,
   scheduling, policies and troubleshooting.
+- [Backup and restore](https://hugegraph.apache.org/docs/quickstart/hugegraph/hugegraph-helm-backup/):
+  whole-graph export to files through SeaTunnel, restore into an empty graph,
+  verification and limits.
 - [Deployment examples](examples/README.md): private registry, local volumes,
   fixed GitOps credentials, external Secrets, HTTP Ingress and API-only usage.
 - `values-single.yaml`: 1 PD + 1 Store + 1 Server, with Hubble and authentication.
