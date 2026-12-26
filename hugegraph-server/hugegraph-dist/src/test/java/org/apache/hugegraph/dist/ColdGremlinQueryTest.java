@@ -41,6 +41,7 @@ import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.security.HugeSecurityManager;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.Log;
 import org.apache.tinkerpop.gremlin.groovy.jsr223.GremlinGroovyScriptEngine;
@@ -74,6 +75,15 @@ public class ColdGremlinQueryTest {
 
     @Test
     public void testFirstGremlinQueryThroughServerStartup() throws Exception {
+        assertFirstQuery(true);
+    }
+
+    @Test
+    public void testFirstGremlinQueryWithDefaultPolicy() throws Exception {
+        assertFirstQuery(false);
+    }
+
+    private static void assertFirstQuery(boolean legacy) throws Exception {
         Path sourceRoot = Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
                               .getParent().getParent();
         Path target = sourceRoot.resolve("hugegraph-server/hugegraph-dist/target");
@@ -117,7 +127,8 @@ public class ColdGremlinQueryTest {
                                           "gremlinserver.url=127.0.0.1:" + gremlinPort + "\n" +
                                           "graphs=" + graphs + "\n" +
                                           "memory_monitor.threshold=1.0\n");
-            server = startJvm(sourceRoot, output, "serve", gremlinConfig.toString(), restConfig.toString());
+            server = startJvm(sourceRoot, output, legacy ? "legacy" : "default",
+                              gremlinConfig.toString(), restConfig.toString());
             HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
             String restUrl = "http://127.0.0.1:" + restPort;
             waitForServer(client, restUrl, server, output);
@@ -140,8 +151,10 @@ public class ColdGremlinQueryTest {
             Assert.assertEquals(response.body(), 1, vertices.size());
             Assert.assertEquals(response.body(), "cold_start", vertices.get(0).path("label").asText());
 
-            assertDenied(client, gremlinUrl, "System.getProperty('java.version')", "java.version");
-            assertDenied(client, gremlinUrl, "System.setSecurityManager(null)", "denied permission");
+            assertDenied(client, gremlinUrl, "System.getProperty('java.version')",
+                         legacy ? "java.version" : "SCRIPT_COMPILE_DENIED");
+            assertDenied(client, gremlinUrl, "System.setSecurityManager(null)",
+                         legacy ? "denied permission" : "SCRIPT_COMPILE_DENIED");
         } finally {
             stop(server);
             FileUtils.deleteDirectory(fixture.toFile());
@@ -164,12 +177,15 @@ public class ColdGremlinQueryTest {
                 HugeFactory.shutdown(30L);
             }
         } else {
-            // Exercise the production constructor, including its
-            // temporary suspension and restoration of HugeSecurityManager.
             HugeGraphServer.register();
-            System.setSecurityManager(new HugeSecurityManager());
+            boolean legacy = "legacy".equals(args[0]);
+            Assert.assertEquals(!legacy, ScriptPolicyRuntime.enabled());
+            if (legacy) {
+                System.setSecurityManager(new HugeSecurityManager());
+            }
+            SecurityManager expected = System.getSecurityManager();
             HugeGraphServer server = new HugeGraphServer(args[1], args[2]);
-            Assert.assertTrue(System.getSecurityManager() instanceof HugeSecurityManager);
+            Assert.assertSame(expected, System.getSecurityManager());
             HugeFactory.removeShutdownHook();
             Runtime.getRuntime().addShutdownHook(new Thread(server::stop));
             // REST starts before Gremlin inside the constructor. Publish readiness
@@ -217,7 +233,10 @@ public class ColdGremlinQueryTest {
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         command.add("-Xms128m");
         command.add("-Xmx512m");
-        command.add("-Djava.security.manager=allow");
+        if ("early".equals(args[0]) || "legacy".equals(args[0])) {
+            command.add("-Dhugegraph.script.security.mode=legacy");
+            command.add("-Djava.security.manager=allow");
+        }
         command.add("-Djava.security.properties=" + output.getParent().resolve("java.security"));
         command.add("@" + staticDir.resolve("bin/jvm-module.options"));
         command.add("-cp");
