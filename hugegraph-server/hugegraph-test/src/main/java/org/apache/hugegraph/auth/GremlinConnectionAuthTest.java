@@ -26,6 +26,7 @@ import java.util.Date;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -35,6 +36,7 @@ import org.apache.tinkerpop.gremlin.driver.Client;
 import org.apache.tinkerpop.gremlin.driver.Cluster;
 import org.apache.tinkerpop.gremlin.driver.exception.ResponseException;
 import org.apache.tinkerpop.gremlin.server.Settings;
+import org.apache.tinkerpop.gremlin.server.auth.AuthenticationException;
 import org.apache.tinkerpop.gremlin.server.channel.WsAndHttpChannelizer;
 import org.apache.tinkerpop.gremlin.server.handler.StateKey;
 import org.apache.tinkerpop.gremlin.util.Tokens;
@@ -57,10 +59,11 @@ public class GremlinConnectionAuthTest {
     private final HugeUser account = new HugeUser("reader");
     private final RolePermission role = RolePermission.role("g", HugePermission.READ);
     private EmbeddedChannel channel;
+    private StandardAuthenticator authenticator;
 
     @Before
     public void setup() {
-        StandardAuthenticator auth = new StandardAuthenticator() {
+        this.authenticator = new StandardAuthenticator() {
             @Override
             public AuthManager authManager() {
                 return manager;
@@ -71,7 +74,7 @@ public class GremlinConnectionAuthTest {
         Mockito.when(this.manager.validateUser("ticket")).thenReturn(login);
         Mockito.when(this.manager.findUser("reader")).thenReturn(this.account);
         Mockito.when(this.manager.rolePermission(this.account)).thenReturn(this.role);
-        this.channel = new EmbeddedChannel(new WsAndHttpBasicAuthHandler(auth, new Settings()),
+        this.channel = new EmbeddedChannel(new WsAndHttpBasicAuthHandler(this.authenticator, new Settings()),
                                            new GremlinConnectionAuth(this.tasks::add, 2));
     }
 
@@ -102,6 +105,94 @@ public class GremlinConnectionAuthTest {
     }
 
     @Test
+    public void testFailedLoginDiscardsCredentials() throws Exception {
+        StandardAuthenticator.TokenSaslAuthenticator login = (StandardAuthenticator.TokenSaslAuthenticator)
+                this.authenticator.newSaslNegotiator(null);
+        Mockito.when(this.manager.findUser("reader")).thenReturn(null);
+        login.evaluateResponse(credentials("reader", "secret"));
+        Assert.assertThrows(AuthenticationException.class, login::getAuthenticatedUser);
+        Assert.assertNull(Whitebox.getInternalState(login, "password"));
+        Mockito.when(this.manager.findUser("reader")).thenThrow(new IllegalStateException("backend unavailable"));
+        login.evaluateResponse(credentials("ticket", ""));
+        AuthenticationException failure = Assert.assertThrows(AuthenticationException.class,
+                                                              login::getAuthenticatedUser);
+        Assert.assertEquals("Account unavailable", failure.getMessage());
+        Assert.assertNull(Whitebox.getInternalState(login, "token"));
+        Assert.assertFalse(login.isComplete());
+    }
+
+    @Test
+    public void testRejectedWorkerSubmissionClosesChannel() {
+        login(false);
+        this.channel.pipeline().replace(GremlinConnectionAuth.class, "stopping", new GremlinConnectionAuth(task -> {
+            throw new RejectedExecutionException();
+        }, 1));
+        RequestMessage request = request(Tokens.OPS_EVAL);
+        this.channel.writeInbound(request);
+        assertRejected(request);
+    }
+
+    @Test
+    public void testChangedOwnerWhileCheckingDropsRequest() {
+        login(false);
+        RequestMessage request = request(Tokens.OPS_BYTECODE);
+        this.channel.writeInbound(request);
+        this.channel.attr(StateKey.AUTHENTICATED_USER).set(new HugeAuthenticator.User("other", this.role));
+        reject(request);
+    }
+
+    @Test
+    public void testDifferentAccountCannotReuseGrant() {
+        login(false);
+        this.channel.attr(StateKey.AUTHENTICATED_USER).set(new HugeAuthenticator.User("other", this.role));
+        rejectNext();
+    }
+
+    @Test
+    public void testRecreatedAccountRequiresNewLogin() {
+        login(false);
+        this.account.create(new Date(this.account.create().getTime() + 1L));
+        rejectNext();
+    }
+
+    @Test
+    public void testMissingTokenOwnerClosesConnection() {
+        login(true);
+        Mockito.when(this.manager.validateUser("ticket")).thenReturn(null);
+        rejectNext();
+    }
+
+    @Test
+    public void testTokenOwnerMustMatchLogin() {
+        login(true);
+        Mockito.when(this.manager.validateUser("ticket")).thenReturn(
+                new UserWithRole(new HugeUser("other").id(), "other", this.role));
+        rejectNext();
+    }
+
+    @Test
+    public void testMissingAuthenticatedUserCannotDispatch() {
+        login(false);
+        this.channel.attr(StateKey.AUTHENTICATED_USER).set(null);
+        RequestMessage request = request(Tokens.OPS_EVAL);
+        this.channel.writeInbound(request);
+        assertRejected(request);
+    }
+
+    @Test
+    public void testNonRequestMessagesPassThroughWithoutSaslState() {
+        EmbeddedChannel http = new EmbeddedChannel(new GremlinConnectionAuth(this.tasks::add, 1));
+        try {
+            Object message = new Object();
+            Assert.assertTrue(http.writeInbound(message));
+            Assert.assertSame(message, http.readInbound());
+            Assert.assertTrue(this.tasks.isEmpty());
+        } finally {
+            http.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     public void testSessionIsClosedOnPermissionChange() {
         login(false);
         Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
@@ -110,6 +201,19 @@ public class GremlinConnectionAuthTest {
         this.channel.writeInbound(session);
         this.channel.writeInbound(request(Tokens.OPS_BYTECODE));
         reject(session);
+    }
+
+    @Test
+    public void testAdminTokenStillRequiresValidation() {
+        HugeUser admin = new HugeUser("admin");
+        Mockito.when(this.manager.findUser("admin")).thenReturn(admin);
+        Mockito.when(this.manager.validateUser("ticket")).thenReturn(
+                new UserWithRole(admin.id(), "admin", RolePermission.admin()));
+        login(true);
+        Mockito.verify(this.manager, Mockito.never()).rolePermission(admin);
+        Mockito.when(this.manager.validateUser("ticket")).thenReturn(
+                new UserWithRole(admin.id(), "admin", RolePermission.none()));
+        rejectNext();
     }
 
     @Test
@@ -165,6 +269,21 @@ public class GremlinConnectionAuthTest {
         check();
         Assert.assertNull(this.channel.readInbound());
         Assert.assertNull(this.channel.readOutbound());
+    }
+
+    @Test
+    public void testLateFailureAndQueuedRequestAfterDisconnect() {
+        login(false);
+        this.channel.writeInbound(request(Tokens.OPS_EVAL));
+        Mockito.when(this.manager.findUser("reader")).thenThrow(new IllegalStateException());
+        // An inactive channel may still have queued callbacks until its pipeline is removed.
+        this.channel.pipeline().fireChannelInactive();
+        this.channel.pipeline().fireChannelRead(request(Tokens.OPS_BYTECODE));
+        check();
+        Assert.assertTrue(this.tasks.isEmpty());
+        Assert.assertNull(this.channel.readInbound());
+        Assert.assertNull(this.channel.readOutbound());
+        Assert.assertNull(this.channel.attr(StateKey.NEGOTIATOR).get());
     }
 
     @Test
@@ -244,8 +363,12 @@ public class GremlinConnectionAuthTest {
         Assert.assertEquals(ResponseStatusCode.AUTHENTICATE, challenge.getStatus().getCode());
     }
 
+    private static byte[] credentials(String name, String password) {
+        return ("\0" + name + "\0" + password).getBytes(StandardCharsets.UTF_8);
+    }
+
     private void authenticate(String name, String password) {
-        byte[] bytes = ("\0" + name + "\0" + password).getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = credentials(name, password);
         this.channel.writeInbound(RequestMessage.build(Tokens.OPS_AUTHENTICATION)
                                                 .addArg(Tokens.ARGS_SASL,
                                                         Base64.getEncoder().encodeToString(bytes))
