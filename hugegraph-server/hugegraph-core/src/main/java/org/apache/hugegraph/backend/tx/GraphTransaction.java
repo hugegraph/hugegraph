@@ -49,6 +49,7 @@ import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.ConditionQuery.OptimizedType;
 import org.apache.hugegraph.backend.query.ConditionQueryFlatten;
+import org.apache.hugegraph.backend.query.NegativeLabelQuery;
 import org.apache.hugegraph.query.IdQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.query.QueryBatch;
@@ -865,12 +866,7 @@ public class GraphTransaction extends IndexableTransaction {
 
     private QueryResults<HugeVertex> queryVertexBatchesFromBackend(Query query) {
         assert query.resultType().isVertex();
-        if (!(query instanceof ConditionQuery)) {
-            return this.processBatches(this.fetchVertexBatch(query));
-        }
-        QueryList<HugeVertex> queries = this.optimizeQueries(query, this::fetchVertexBatch);
-        return this.processBatches(queries.empty() ? QueryResults.empty() :
-                                   queries.fetch(this.pageSize));
+        return this.queryElementBatches(query, this::fetchVertexBatch);
     }
 
     private QueryResults<BackendEntry> backendBatches(Query query) {
@@ -1129,10 +1125,31 @@ public class GraphTransaction extends IndexableTransaction {
     }
 
     private QueryResults<HugeEdge> queryEdgeBatchesFromBackendInternal(Query query) {
-        if (!(query instanceof ConditionQuery)) {
-            return this.processBatches(this.fetchEdgeBatch(query));
+        return this.queryElementBatches(query, this::fetchEdgeBatch);
+    }
+
+    private <R extends HugeElement> QueryResults<R> queryElementBatches(
+            Query query, QueryResults.Fetcher<R> fetcher) {
+        if (query instanceof NegativeLabelQuery scan) {
+            IdHolderList holders = this.hasUpdate() ? null : this.indexQuery(scan);
+            if (holders != null) {
+                QueryList<R> plan = new QueryList<>(scan.properties(), fetcher);
+                plan.add(holders, this.batchSize);
+                return this.processBatches(plan.fetch(this.pageSize));
+            }
+            // Some backends do not enforce capacity on scans. Count source
+            // candidates across batches, before Gremlin filters and limits.
+            Query fallback = scan.boundedScan();
+            long[] scanned = {0L};
+            return this.processBatches(fetcher.apply(fallback).map(element -> {
+                fallback.checkCapacity(++scanned[0]);
+                return element;
+            }));
         }
-        QueryList<HugeEdge> queries = this.optimizeQueries(query, this::fetchEdgeBatch);
+        if (!(query instanceof ConditionQuery)) {
+            return this.processBatches(fetcher.apply(query));
+        }
+        QueryList<R> queries = this.optimizeQueries(query, fetcher);
         return this.processBatches(queries.empty() ? QueryResults.empty() :
                                    queries.fetch(this.pageSize));
     }
@@ -1696,6 +1713,15 @@ public class GraphTransaction extends IndexableTransaction {
         }
 
         return null;
+    }
+
+    private IdHolderList indexQuery(NegativeLabelQuery scan) {
+        this.beforeRead();
+        try {
+            return this.indexTx.tryQueryByNegativeLabel(scan);
+        } finally {
+            this.afterRead();
+        }
     }
 
     private IdHolderList indexQuery(ConditionQuery query) {

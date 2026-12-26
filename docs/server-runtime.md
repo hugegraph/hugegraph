@@ -460,6 +460,28 @@ To fix incomplete coverage, specify an indexed label, for example
 query predicates to every candidate label. Explicit-ID lookups and adjacency
 filtering do not introduce a global property-index coverage requirement.
 
+### Negative label filters
+
+A root query such as `g.V().hasLabel(P.neq("author")).has("city", "Beijing")`
+can use property indexes on the remaining visible labels that declare `city`.
+The excluded label needs no index. The same rule applies to `g.E()`,
+`P.without(...)` and repeated exclusions. The order of adjacent filters does
+not matter. Gremlin keeps the filters in place and applies the requested
+range or limit after filtering.
+
+The planner checks the current schema on each execution. If any eligible
+label lacks a compatible index, a non-paged query can use the existing scan
+up to its query capacity. This bound counts candidates before filtering,
+including rows that do not match. A paged query or a query with capacity disabled
+raises `NoIndexException` for incomplete coverage. Add the missing indexes
+before requesting a page. A backend failure does not trigger a scan retry.
+
+This optimization covers adjacent equality and numeric range comparisons
+on distinct single-valued properties. Label-only queries, explicit IDs,
+adjacency steps, nested filters and disjunctions retain their existing
+behavior. Pending writes and inherited edge labels keep local filtering
+and require a bounded, non-paged scan.
+
 ### Predicate and value compatibility
 
 Version-specific handling retains negated predicates and filtering barriers where
