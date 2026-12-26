@@ -40,6 +40,27 @@ component files. CI checks positive-test and startup logs for Java module-access
 errors and unsupported JVM options, including errors printed without failing the
 operation.
 
+### Gremlin WebSocket authentication
+
+With the standard HugeGraph WebSocket and HTTP channelizer and
+`StandardAuthenticator`, the server rechecks the signed-in account and its
+permissions before dispatching each WebSocket request. This includes Bytecode
+and session requests. Token logins also go through the configured token
+validator. Changes take effect when the authentication store and its caches
+reflect them.
+
+If the account changes, its permissions change, the token becomes invalid or
+the check fails, the server rejects the request and closes that connection.
+The associated sessions end with the connection. Reconnect with valid
+credentials and start a new session. Check the outcome of any outstanding
+transaction before retrying a write. An update does not cancel work already
+dispatched or proactively close idle connections.
+
+Each connection queues at most `maxWorkQueueSize` requests for these checks
+(minimum one). Excess requests receive `TOO_MANY_REQUESTS`. HTTP requests
+continue to use per-request authentication. Custom authentication handlers
+must implement their own revalidation.
+
 ### Gremlin and HStore transport reconnection
 
 The Gremlin security manager permits reads of the gRPC shaded Netty boolean property

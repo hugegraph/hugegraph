@@ -31,6 +31,7 @@ import org.apache.hugegraph.auth.HttpGremlinRequestHandlerTest;
 import org.apache.hugegraph.auth.EmbeddedGremlinRestExecutorTest;
 import org.apache.hugegraph.auth.ContextTaskTest;
 import org.apache.hugegraph.auth.StandardAuthManagerV2Test;
+import org.apache.hugegraph.auth.GremlinConnectionAuthTest;
 import org.apache.hugegraph.auth.WsAndHttpBasicAuthHandlerTest;
 import org.apache.hugegraph.backend.page.QueryListTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBIteratorPoolTest;
@@ -189,6 +190,7 @@ import org.junit.runners.Suite;
         CypherGremlinPredicatesTest.class,
         CypherOpProcessorTest.class,
         WsAndHttpBasicAuthHandlerTest.class,
+        GremlinConnectionAuthTest.class,
         HttpGremlinRequestHandlerTest.class,
         EmbeddedGremlinRestExecutorTest.class,
         ContextGremlinServerHttpTest.class,
