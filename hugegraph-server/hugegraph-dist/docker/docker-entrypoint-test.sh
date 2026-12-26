@@ -35,8 +35,8 @@ backend=rocksdb
 EOF
 cat > "${TEST_HOME}/bin/start-hugegraph.sh" <<'EOF'
 #!/usr/bin/env bash
-if [[ -v PASSWORD || -v HG_SERVER_AUTH_TOKEN_SECRET || -v PD_AUTH_PASSWORD ||
-      -v AUTH_TOKEN_SECRET_ENCODED || -v AUTH_ADMIN_PASSWORD_ENCODED ]]; then
+if [[ -n "${PASSWORD+x}" || -n "${HG_SERVER_AUTH_TOKEN_SECRET+x}" || -n "${PD_AUTH_PASSWORD+x}" ||
+      -n "${AUTH_TOKEN_SECRET_ENCODED+x}" || -n "${AUTH_ADMIN_PASSWORD_ENCODED+x}" ]]; then
     echo "unexpected bootstrap credential in ${0##*/}" >&2
     exit 91
 fi
@@ -48,8 +48,8 @@ exit 0
 EOF
 cat > "${TEST_HOME}/bin/init-store.sh" <<'EOF'
 #!/usr/bin/env bash
-if [[ -v PASSWORD || -v HG_SERVER_AUTH_TOKEN_SECRET || -v PD_AUTH_PASSWORD ||
-      -v AUTH_TOKEN_SECRET_ENCODED || -v AUTH_ADMIN_PASSWORD_ENCODED ]]; then
+if [[ -n "${PASSWORD+x}" || -n "${HG_SERVER_AUTH_TOKEN_SECRET+x}" || -n "${PD_AUTH_PASSWORD+x}" ||
+      -n "${AUTH_TOKEN_SECRET_ENCODED+x}" || -n "${AUTH_ADMIN_PASSWORD_ENCODED+x}" ]]; then
     echo "unexpected bootstrap credential in ${0##*/}" >&2
     exit 91
 fi
@@ -68,8 +68,8 @@ wait_for_startup() { return 0; }
 EOF
 cat > "${TEST_HOME}/bin/enable-auth.sh" <<'EOF'
 #!/usr/bin/env bash
-if [[ -v PASSWORD || -v HG_SERVER_AUTH_TOKEN_SECRET || -v PD_AUTH_PASSWORD ||
-      -v AUTH_TOKEN_SECRET_ENCODED || -v AUTH_ADMIN_PASSWORD_ENCODED ]]; then
+if [[ -n "${PASSWORD+x}" || -n "${HG_SERVER_AUTH_TOKEN_SECRET+x}" || -n "${PD_AUTH_PASSWORD+x}" ||
+      -n "${AUTH_TOKEN_SECRET_ENCODED+x}" || -n "${AUTH_ADMIN_PASSWORD_ENCODED+x}" ]]; then
     echo "unexpected bootstrap credential in ${0##*/}" >&2
     exit 91
 fi
@@ -81,7 +81,7 @@ exit 0
 EOF
 cat > "${TEST_HOME}/bin/wait-storage.sh" <<'EOF'
 #!/usr/bin/env bash
-if [[ -v PASSWORD || -v HG_SERVER_AUTH_TOKEN_SECRET ]]; then
+if [[ -n "${PASSWORD+x}" || -n "${HG_SERVER_AUTH_TOKEN_SECRET+x}" ]]; then
     exit 92
 fi
 if [[ "${PD_AUTH_PASSWORD:-}" == "probe-test-only" ]]; then

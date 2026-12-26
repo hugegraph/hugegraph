@@ -65,6 +65,22 @@ encode_prop_value() {
     printf '%s' "${encoded}"
 }
 
+protect_auth_config() (
+    local file="$1" tmp
+    # A writable mount may contain readable files owned by a different UID.
+    # Replace them in the same directory before writing any new credentials.
+    if [[ -O "$file" ]]; then
+        chmod 600 -- "$file"
+        return
+    fi
+    tmp=$(mktemp -- "${file}.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    cat -- "$file" > "$tmp"
+    chmod 600 -- "$tmp"
+    mv -T -- "$tmp" "$file"
+    trap - EXIT
+)
+
 set_prop_encoded() {
     local key="$1" encoded_val="$2" file="$3"
     local esc_key esc_val key_re
@@ -264,7 +280,8 @@ fi
 if [[ -n "${AUTH_TOKEN_SECRET_ENCODED}" ]]; then
     # Restrict both files before the first secret write and before
     # enable-auth.sh creates any backup copies.
-    chmod go-rwx "${REST_SERVER_CONF}" "${GRAPH_CONF}"
+    protect_auth_config "${REST_SERVER_CONF}"
+    protect_auth_config "${GRAPH_CONF}"
     set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
         "${REST_SERVER_CONF}"
     set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \

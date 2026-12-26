@@ -64,9 +64,10 @@ environment. Only the storage readiness check receives `PD_AUTH_PASSWORD`.
 On first initialization the entrypoint sends the administrator password to
 `init-store.sh` on standard input. It restricts the REST and graph properties
 files to their owner before writing credentials. Mount writable configuration
-files owned by the Server user. Protect configuration backups and access to
-the container runtime as well. Container specifications can still contain
-the supplied environment values, and the Server reads the configured keys.
+directories. The Server user must be able to read and replace files owned
+by a different user. Protect backups and access to the container runtime.
+Container specifications can still contain the supplied environment values,
+and the Server reads the configured keys.
 
 Older images could change signing keys containing spaces or Unicode, and a
 trailing space could hide the following configuration property. On upgrade,
