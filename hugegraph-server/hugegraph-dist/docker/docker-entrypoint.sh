@@ -17,6 +17,12 @@
 #
 set -euo pipefail
 
+# Keep bootstrap values in this shell. Only the storage readiness probe
+# needs the PD password. The launcher and the JVM must never inherit them.
+set +x
+export -n PASSWORD HG_SERVER_AUTH_TOKEN_SECRET PD_AUTH_PASSWORD
+export -n AUTH_ADMIN_PASSWORD_ENCODED AUTH_TOKEN_SECRET_ENCODED rest_secret graph_secret
+
 DOCKER_FOLDER="./docker"
 INIT_FLAG_FILE="init_complete"
 GRAPH_CONF="./conf/graphs/hugegraph.properties"
@@ -69,7 +75,9 @@ set_prop_encoded() {
 
     if grep -qE "${key_re}" "${file}"; then
         sed -ri "0,/${key_re}/!{/${key_re}/d;}" "${file}"
-        sed -ri "0,/${key_re}/s~${key_re}.*~${key}=${esc_val}~" "${file}"
+        # Keep the replacement out of the process argument list.
+        printf '0,/%s/s~%s.*~%s=%s~\n' "${key_re}" "${key_re}" "${key}" "${esc_val}" | \
+            sed -ri -f - "${file}"
     else
         printf '%s=%s\n' "$key" "$encoded_val" >> "${file}"
     fi
@@ -254,6 +262,9 @@ fi
 [[ -n "${HG_SERVER_MIN_FREE_MEMORY:-}" ]] && set_prop "restserver.min_free_memory" \
     "${HG_SERVER_MIN_FREE_MEMORY}" "${REST_SERVER_CONF}"
 if [[ -n "${AUTH_TOKEN_SECRET_ENCODED}" ]]; then
+    # Restrict both files before the first secret write and before
+    # enable-auth.sh creates any backup copies.
+    chmod go-rwx "${REST_SERVER_CONF}" "${GRAPH_CONF}"
     set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
         "${REST_SERVER_CONF}"
     set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
@@ -265,6 +276,9 @@ if [[ -n "${PASSWORD:-}" ]]; then
     # an upgrade can preserve the marker from an unauthenticated deployment.
     ./bin/enable-auth.sh
 fi
+
+unset HG_SERVER_AUTH_TOKEN_SECRET AUTH_TOKEN_SECRET_ENCODED AUTH_ADMIN_PASSWORD_ENCODED
+unset rest_secret graph_secret
 
 # Normalized once here and reused by the init-flag guard below. The accepted
 # spellings are the ones HugeConfig accepts, case-insensitive: commons-lang 2.x
@@ -299,11 +313,11 @@ INIT_MARKER_PATH="$(cd "${DOCKER_FOLDER}" && pwd)/${INIT_FLAG_FILE}"
 export HG_SERVER_INIT_COMPLETE_MARKER="${INIT_MARKER_PATH}"
 
 if [[ ! -f "${INIT_MARKER_PATH}" ]]; then
-    if (( ${#WAIT_ENV[@]} > 0 )); then
-        env "${WAIT_ENV[@]}" ./bin/wait-storage.sh
-    else
-        ./bin/wait-storage.sh
-    fi
+    (
+        export PD_AUTH_PASSWORD
+        exec env "${WAIT_ENV[@]}" ./bin/wait-storage.sh
+    )
+    unset PD_AUTH_PASSWORD
 
     if [[ -z "${PASSWORD:-}" ]]; then
         log "init hugegraph with non-auth mode"
@@ -330,6 +344,9 @@ else
     # backend or reads stdin, so neither wait-storage nor PASSWORD is needed.
     run_startup_step ./bin/init-store.sh
 fi
+
+# Both first start and marker-based restart reach this point.
+unset PASSWORD PD_AUTH_PASSWORD
 
 # Own the foreground launcher so wait can recover the JVM's actual status.
 # A daemon JVM is not our child; watching its PID with tail loses that status.
