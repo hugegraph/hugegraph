@@ -39,6 +39,7 @@ import org.apache.tinkerpop.gremlin.server.Settings;
 import org.apache.tinkerpop.gremlin.server.auth.AuthenticationException;
 import org.apache.tinkerpop.gremlin.server.channel.WsAndHttpChannelizer;
 import org.apache.tinkerpop.gremlin.server.handler.StateKey;
+import org.apache.tinkerpop.gremlin.server.op.session.SessionOpProcessor;
 import org.apache.tinkerpop.gremlin.util.Tokens;
 import org.apache.tinkerpop.gremlin.util.message.RequestMessage;
 import org.apache.tinkerpop.gremlin.util.message.ResponseMessage;
@@ -112,11 +113,13 @@ public class GremlinConnectionAuthTest {
         login.evaluateResponse(credentials("reader", "secret"));
         Assert.assertThrows(AuthenticationException.class, login::getAuthenticatedUser);
         Assert.assertNull(Whitebox.getInternalState(login, "password"));
-        Mockito.when(this.manager.findUser("reader")).thenThrow(new IllegalStateException("backend unavailable"));
+        IllegalStateException unavailable = new IllegalStateException("backend unavailable");
+        Mockito.when(this.manager.findUser("reader")).thenThrow(unavailable);
         login.evaluateResponse(credentials("ticket", ""));
         AuthenticationException failure = Assert.assertThrows(AuthenticationException.class,
                                                               login::getAuthenticatedUser);
         Assert.assertEquals("Account unavailable", failure.getMessage());
+        Assert.assertSame(unavailable, failure.getCause());
         Assert.assertNull(Whitebox.getInternalState(login, "token"));
         Assert.assertFalse(login.isComplete());
     }
@@ -314,16 +317,36 @@ public class GremlinConnectionAuthTest {
                                         .credentials("other", "secret").create();
             try {
                 Client peer = unaffected.connect("unaffected-session");
-                Assert.assertEquals(3, peer.submit("1+2").all().get(15, TimeUnit.SECONDS).get(0).getInt());
-                Client session = cluster.connect("connection-auth-test");
-                Assert.assertEquals(2, session.submit("1+1").all().get(15, TimeUnit.SECONDS).get(0).getInt());
+                Assert.assertEquals(3, evaluate(peer, "marker = 3"));
+                String id = "connection-auth-test";
+                Client session = cluster.connect(id);
+                Assert.assertEquals(2, evaluate(session, "marker = 2"));
+                Assert.assertEquals(2, evaluate(session, "marker"));
+                Map<?, ?> sessions = Whitebox.getInternalState(SessionOpProcessor.class, "sessions");
+                Assert.assertTrue(sessions.containsKey(id));
                 Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
                 ExecutionException failure = Assert.assertThrows(ExecutionException.class,
-                        () -> session.submit("1+1").all().get(15, TimeUnit.SECONDS));
+                        () -> evaluate(session, "marker = 4"));
                 Assert.assertTrue(failure.toString(), failure.getCause() instanceof ResponseException);
                 Assert.assertEquals(ResponseStatusCode.UNAUTHORIZED,
                                     ((ResponseException) failure.getCause()).getResponseStatusCode());
-                Assert.assertEquals(4, peer.submit("2+2").all().get(15, TimeUnit.SECONDS).get(0).getInt());
+
+                // The server closes the channel asynchronously after flushing the rejection.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (sessions.containsKey(id) && System.nanoTime() < deadline) {
+                    Thread.sleep(20L);
+                }
+                Assert.assertFalse("Rejected session was retained", sessions.containsKey(id));
+                Mockito.when(this.manager.rolePermission(this.account)).thenReturn(this.role);
+                Cluster fresh = Cluster.build(settings.host).port(port)
+                                       .credentials("reader", "secret").create();
+                try {
+                    Client reconnected = fresh.connect(id);
+                    Assert.assertEquals(0, evaluate(reconnected, "binding.hasVariable('marker') ? 1 : 0"));
+                } finally {
+                    fresh.close();
+                }
+                Assert.assertEquals(3, evaluate(peer, "marker"));
             } finally {
                 unaffected.close();
                 cluster.close();
@@ -332,6 +355,10 @@ public class GremlinConnectionAuthTest {
             server.stop().get(30, TimeUnit.SECONDS);
             TestAuthenticator.MANAGER.set(null);
         }
+    }
+
+    private static int evaluate(Client client, String script) throws Exception {
+        return client.submit(script).all().get(15, TimeUnit.SECONDS).get(0).getInt();
     }
 
     public static class TestAuthenticator extends StandardAuthenticator {

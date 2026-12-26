@@ -251,7 +251,8 @@ public class StandardAuthenticator implements HugeAuthenticator {
                 this.updated = account.update().getTime();
                 return user;
             } catch (RuntimeException failure) {
-                throw new AuthenticationException("Account unavailable");
+                GremlinConnectionAuth.logStoreFailure("login", failure);
+                throw new AuthenticationException("Account unavailable", failure);
             } finally {
                 this.password = null;
                 if (this.token != null) {

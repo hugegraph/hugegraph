@@ -24,10 +24,12 @@ import java.util.concurrent.RejectedExecutionException;
 
 import org.apache.hugegraph.auth.HugeAuthenticator.User;
 import org.apache.hugegraph.auth.StandardAuthenticator.TokenSaslAuthenticator;
+import org.apache.hugegraph.util.Log;
 import org.apache.tinkerpop.gremlin.server.handler.StateKey;
 import org.apache.tinkerpop.gremlin.util.message.RequestMessage;
 import org.apache.tinkerpop.gremlin.util.message.ResponseMessage;
 import org.apache.tinkerpop.gremlin.util.message.ResponseStatusCode;
+import org.slf4j.Logger;
 
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
@@ -39,6 +41,8 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
  * lookup preserves request order without blocking the Netty thread on storage.
  */
 public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
+
+    private static final Logger LOG = Log.logger(GremlinConnectionAuth.class);
 
     private final Executor workers;
     private final int limit;
@@ -85,12 +89,21 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
                         ctx.executor().execute(() -> this.complete(ctx, owner, current));
                     });
                 } catch (RuntimeException unavailable) {
+                    logStoreFailure("revalidation", unavailable);
                     ctx.executor().execute(() -> this.reject(ctx));
                 }
             });
         } catch (RejectedExecutionException stopping) {
             this.reject(ctx);
         }
+    }
+
+    static void logStoreFailure(String operation, RuntimeException failure) {
+        // Store messages may contain sensitive lookup values. Only record
+        // the exception type and call site, never credentials or messages.
+        StackTraceElement[] trace = failure.getStackTrace();
+        LOG.warn("Gremlin authentication {} failed with {} at {}", operation,
+                 failure.getClass().getName(), trace.length == 0 ? "unknown" : trace[0]);
     }
 
     private void complete(ChannelHandlerContext ctx, HugeGraphAuthProxy.Context owner, boolean current) {
