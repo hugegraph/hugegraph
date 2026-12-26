@@ -386,28 +386,24 @@ public class GraphIndexTransaction extends AbstractTransaction {
             return IdHolderList.empty(paging);
         }
         List<? extends SchemaLabel> schemaLabels = this.querySchemaLabels(query);
-        if (scan != null) {
-            Set<Id> required = this.requiredIndexProperties(query);
-            schemaLabels = schemaLabels.stream()
-                                       .filter(label -> !scan.excludes(label) &&
-                                                        isIndexQueryCandidate(label, required))
-                                       .collect(Collectors.toList());
-            // A parent index may contain several siblings. Keep the local
-            // scan for this case rather than mixing parent and child cursors.
-            if (schemaLabels.stream().anyMatch(label -> label instanceof EdgeLabel edge && edge.hasFather())) {
-                return null;
-            }
-            if (schemaLabels.isEmpty()) {
-                return emptyCandidates(query);
-            }
-        }
         // Use the outer request's visibility, including flattened queries.
         Query visibility = query.rootOriginQuery();
         List<? extends SchemaLabel> visibleLabels = schemaLabels.stream().filter(label ->
                 (visibility.showHidden() || !label.hidden()) &&
                 (visibility.showDeleting() || !label.status().deleting()))
                                                                .collect(Collectors.toList());
-        if (visibleLabels.size() != schemaLabels.size()) {
+        if (scan != null) {
+            // Exclude parent labels with shared indexes. Only direct indexes
+            // can cover a child without fetching its excluded siblings.
+            Set<Id> required = this.requiredIndexProperties(query);
+            visibleLabels = visibleLabels.stream()
+                                         .filter(label -> !scan.excludes(label) &&
+                                                          isIndexQueryCandidate(label, required))
+                                         .collect(Collectors.toList());
+            if (visibleLabels.isEmpty()) {
+                return emptyCandidates(query);
+            }
+        } else if (visibleLabels.size() != schemaLabels.size()) {
             Set<Id> properties = this.requiredIndexProperties(query);
             boolean hadCandidates = schemaLabels.stream().anyMatch(label ->
                     isIndexQueryCandidate(label, properties));
@@ -449,6 +445,9 @@ public class GraphIndexTransaction extends AbstractTransaction {
         // label's unavailable index must not leave earlier iterators unowned.
         for (MatchedIndex index : indexes) {
             for (IndexLabel il : index.indexLabels()) {
+                if (scan != null && !il.status().ok()) {
+                    return null;
+                }
                 validateIndexLabel(il);
             }
             if (paging && index.indexLabels().size() > 1) {

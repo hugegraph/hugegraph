@@ -28,6 +28,7 @@ import org.apache.hugegraph.backend.serializer.AbstractSerializer;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.backend.tx.GraphIndexTransaction;
+import org.apache.hugegraph.exception.LimitExceedException;
 import org.apache.hugegraph.exception.NoIndexException;
 import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
@@ -642,6 +643,40 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
     }
 
     @Test
+    public void testNegativeLabelCapacitySpansIndexCursors() {
+        this.nameIndex("coverageA");
+        this.nameIndex("coverageB");
+        this.addVertices();
+        long old = Query.defaultCapacity(1L);
+        try {
+            Assert.assertThrows(LimitExceedException.class, () -> graph().traversal().V()
+                    .hasLabel(P.neq("unrelated")).has("coverageName", "same").toList());
+        } finally {
+            Query.defaultCapacity(old);
+        }
+    }
+
+    @Test
+    public void testNegativeLabelFallbackRangesAfterFiltering() {
+        this.nameIndex("coverageA");
+        graph().addVertex(T.label, "coverageA", "coverageName", "different",
+                          "coverageScore", 1, "coverageBody", "first");
+        graph().addVertex(T.label, "unrelated", "coverageBody", "excluded");
+        this.commitTx();
+        Set<Vertex> matches = this.addVertices();
+        try (IndexCursorTracker tracker = new IndexCursorTracker(null)) {
+            List<Vertex> result = graph().traversal().V().hasLabel(P.neq("unrelated"))
+                    .has("coverageName", "same").toList();
+            Assert.assertEquals(matches, new HashSet<>(result));
+            Assert.assertEquals(result.subList(1, 2), graph().traversal().V()
+                    .hasLabel(P.neq("unrelated")).has("coverageName", "same").range(1, 2).toList());
+            Assert.assertEquals(result.subList(0, 1), graph().traversal().V()
+                    .has("coverageName", "same").hasLabel(P.neq("unrelated")).limit(1).toList());
+            tracker.assertCounts(0, 0);
+        }
+    }
+
+    @Test
     public void testWithoutAndRepeatedLabelExclusions() {
         this.nameIndex("coverageA");
         this.addVertices();
@@ -751,12 +786,16 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
     public void testNegativeLabelCandidateVisibilityAndStatus() {
         this.nameIndex("coverageA");
         this.nameIndex("coverageB");
-        this.addVertices();
+        Set<Vertex> expected = this.addVertices();
         IndexLabel index = graph().schema().getIndexLabel("coverageBByName");
         try (IndexCursorTracker tracker = new IndexCursorTracker(null)) {
             this.params().schemaTransaction().updateSchemaStatus(index, SchemaStatus.REBUILDING);
-            Assert.assertThrows(IllegalArgumentException.class, () -> graph().traversal().V()
-                    .hasLabel(P.neq("unrelated")).has("coverageName", "same").limit(1).toList());
+            Assert.assertEquals(expected, graph().traversal().V()
+                    .hasLabel(P.neq("unrelated")).has("coverageName", "same").toSet());
+            if (storeFeatures().supportsQueryByPage()) {
+                Assert.assertThrows(NoIndexException.class, () -> this.negativePage("").toList());
+            }
+            tracker.assertCounts(0, 0);
             tracker.assertCounts(0, 0);
             Assert.assertEquals(List.of("coverageA"), graph().traversal().V()
                     .has(T.label, P.neq(graph().vertexLabel("coverageB").id().asLong()))
@@ -1316,6 +1355,29 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
     }
 
     @Test
+    public void testDeletingChildDoesNotBlockNegativeLabelPaging() {
+        Assume.assumeTrue(storeFeatures().supportsFatherAndSubEdgeLabel());
+        Assume.assumeTrue(storeFeatures().supportsQueryByPage());
+        Edge child = this.addSubEdges().get(0);
+        SchemaManager schema = graph().schema();
+        SchemaLabel deleting = schema.getEdgeLabel("subB");
+        try {
+            this.params().schemaTransaction().updateSchemaStatus(deleting, SchemaStatus.DELETING);
+            Assert.assertTrue(graph().traversal().E().hasLabel(P.neq("subA"))
+                    .has("coverageName", "same").has("~page", "").limit(1).toList().isEmpty());
+
+            schema.edgeLabel("direct").link("coverageA", "coverageB").properties("coverageName").create();
+            schema.indexLabel("directByName").onE("direct").by("coverageName").secondary().create();
+            child.outVertex().addEdge("direct", child.inVertex(), "coverageName", "same");
+            this.commitTx();
+            Assert.assertEquals(List.of("direct"), graph().traversal().E().hasLabel(P.neq("subA"))
+                    .has("coverageName", "same").has("~page", "").limit(1).label().toList());
+        } finally {
+            this.params().schemaTransaction().updateSchemaStatus(deleting, SchemaStatus.CREATED);
+        }
+    }
+
+    @Test
     public void testParentEdgeIndexCoversSubLabels() {
         Assume.assumeTrue(storeFeatures().supportsFatherAndSubEdgeLabel());
         SchemaManager schema = graph().schema();
@@ -1347,6 +1409,11 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
         }
         schema.indexLabel("parentByName").remove();
         schema.indexLabel("subAByName").onE("subA").by("coverageName").secondary().create();
+        if (storeFeatures().supportsQueryByPage()) {
+            Assert.assertEquals(List.of("subA"), graph().traversal().E()
+                    .hasLabel(P.neq("subB")).has("coverageName", "same")
+                    .has("~page", "").limit(1).label().toList());
+        }
         Assert.assertThrows(NoIndexException.class, () ->
                 graph().traversal().E().has("coverageName", "same").toList());
         schema.indexLabel("subBByName").onE("subB").by("coverageName").secondary().create();

@@ -52,6 +52,10 @@ public final class NegativeLabelQuery extends Query {
         }
         Query scan = new Query(this.resultType());
         scan.copyBasic(this);
+        // The retained Gremlin steps apply range after the local filters.
+        // The raw scan is bounded by capacity alone.
+        scan.offset(0L);
+        scan.limit(NO_LIMIT);
         return scan;
     }
 

@@ -479,8 +479,14 @@ before requesting a page. A backend failure does not trigger a scan retry.
 This optimization covers adjacent equality and numeric range comparisons
 on distinct single-valued properties. Label-only queries, explicit IDs,
 adjacency steps, nested filters and disjunctions retain their existing
-behavior. Pending writes and inherited edge labels keep local filtering
-and require a bounded, non-paged scan.
+behavior. Child edge labels need their own compatible indexes. Shared
+parent indexes can include excluded siblings. Hidden or deleting labels
+outside the query's visibility do not block paging on other labels.
+
+The capacity bound applies across all index cursors. Pending writes and
+indexes being rebuilt require a bounded, non-paged scan. This also applies
+to Gremlin jobs with capacity disabled, which must have a complete index
+plan and no pending writes to run these queries.
 
 ### Predicate and value compatibility
 

@@ -1132,17 +1132,19 @@ public class GraphTransaction extends IndexableTransaction {
             Query query, QueryResults.Fetcher<R> fetcher) {
         if (query instanceof NegativeLabelQuery scan) {
             IdHolderList holders = this.hasUpdate() ? null : this.indexQuery(scan);
+            QueryResults<R> candidates;
             if (holders != null) {
                 QueryList<R> plan = new QueryList<>(scan.properties(), fetcher);
                 plan.add(holders, this.batchSize);
-                return this.processBatches(plan.fetch(this.pageSize));
+                candidates = plan.fetch(this.pageSize);
+            } else {
+                candidates = fetcher.apply(scan.boundedScan());
             }
-            // Some backends do not enforce capacity on scans. Count source
-            // candidates across batches, before Gremlin filters and limits.
-            Query fallback = scan.boundedScan();
+            // Count across all labels and batches, before Gremlin filters
+            // and limits. An individual cursor only sees its own candidates.
             long[] scanned = {0L};
-            return this.processBatches(fetcher.apply(fallback).map(element -> {
-                fallback.checkCapacity(++scanned[0]);
+            return this.processBatches(candidates.map(element -> {
+                scan.checkCapacity(++scanned[0]);
                 return element;
             }));
         }
