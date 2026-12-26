@@ -160,7 +160,7 @@ public class ContextGremlinServer extends GremlinServer {
         }
     }
 
-    private static boolean requiresAuthGraph(Settings settings) {
+    static boolean requiresAuthGraph(Settings settings) {
         return !AllowAllAuthenticator.class.getName().equals(settings.authentication.authenticator);
     }
 

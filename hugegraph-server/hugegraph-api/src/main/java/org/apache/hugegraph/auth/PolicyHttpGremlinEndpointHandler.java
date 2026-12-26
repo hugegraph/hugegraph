@@ -26,6 +26,7 @@ import org.apache.tinkerpop.gremlin.groovy.engine.GremlinExecutor;
 import org.apache.tinkerpop.gremlin.server.GraphManager;
 import org.apache.tinkerpop.gremlin.server.Settings;
 import org.apache.tinkerpop.gremlin.server.handler.HttpHandlerUtil;
+import org.apache.tinkerpop.gremlin.server.handler.StateKey;
 import org.apache.tinkerpop.gremlin.util.MessageSerializer;
 import org.apache.tinkerpop.gremlin.util.message.RequestMessage;
 import org.apache.tinkerpop.gremlin.util.message.ResponseMessage;
@@ -46,6 +47,7 @@ import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
+import jakarta.ws.rs.ForbiddenException;
 
 /** Validate HTTP before the standard endpoint consumes the request directly. */
 @ChannelHandler.Sharable
@@ -86,11 +88,18 @@ public final class PolicyHttpGremlinEndpointHandler extends HttpGremlinRequestHa
                     decoded = HttpHandlerUtil.getRequestMessageFromHttpRequest(
                             request.duplicate(), this.serializers);
                     checked = this.guard.validateHttp(decoded);
+                    this.guard.authorize(checked, context.channel().attr(StateKey.AUTHENTICATED_USER).get());
+                } catch (ForbiddenException denied) {
+                    UUID id = decoded == null ? UUID.randomUUID() : decoded.getRequestId();
+                    sendDenied(context, request, id, HttpResponseStatus.FORBIDDEN,
+                               ScriptRequestGuard.ACCESS_DENIED);
+                    ReferenceCountUtil.release(message);
+                    return;
                 } catch (Exception error) {
                     String reason = ScriptRequestGuard.httpError(error);
                     UUID requestId = decoded == null ?
                                      UUID.randomUUID() : decoded.getRequestId();
-                    sendDenied(context, request, requestId, reason);
+                    sendDenied(context, request, requestId, HttpResponseStatus.BAD_REQUEST, reason);
                     ReferenceCountUtil.release(message);
                     return;
                 }
@@ -164,13 +173,13 @@ public final class PolicyHttpGremlinEndpointHandler extends HttpGremlinRequestHa
 
     private static void sendDenied(ChannelHandlerContext context,
                                    FullHttpRequest request,
-                                   UUID requestId,
+                                   UUID requestId, HttpResponseStatus status,
                                    String reason) {
         boolean keepAlive = HttpUtil.isKeepAlive(request);
         String body = "{\"message\":\"" + reason + "\",\"requestId\":\"" +
                       requestId + "\"}";
         FullHttpResponse response = new DefaultFullHttpResponse(
-                HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_REQUEST,
+                HttpVersion.HTTP_1_1, status,
                 Unpooled.copiedBuffer(body, CharsetUtil.UTF_8));
         response.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/json");
         HttpUtil.setKeepAlive(response, keepAlive);

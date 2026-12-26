@@ -67,6 +67,15 @@ graph creation events. Request aliases, retained Session bindings and the final
 Cypher graph selection are checked again, including Cypher's default-graph path.
 No-auth deployments can continue to use raw graphs.
 
+With authentication enabled, Server checks Gremlin EXECUTE before dispatching
+a script or bytecode request, including a scalar expression. For synchronous
+queries, each alias must resolve to an authorized graph or traversal source.
+Without aliases, a synchronous query requires execution rights on every
+registered graph. For asynchronous Gremlin jobs, omit aliases. The URL selects
+the graph, which requires Gremlin EXECUTE and task submission permissions.
+An authenticated caller without execution rights receives HTTP 403 or a
+Gremlin FORBIDDEN response.
+
 Use the REST management APIs for accounts, groups and roles. The query policy
 does not expose the graph's authentication manager, even to an administrator.
 A policy rejection happens before the management API can check a user's role.

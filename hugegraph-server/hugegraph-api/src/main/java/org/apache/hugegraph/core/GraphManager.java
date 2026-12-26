@@ -464,16 +464,14 @@ public final class GraphManager {
         Map<String, Object> bindings = ImmutableMap.of(
                 "graph", graph,
                 "schema", graph.schema());
-        HugeScriptTraversal<?, ?> traversal = new HugeScriptTraversal<>(
-                graph.traversal(),
-                "gremlin-groovy", gremlin,
-                bindings, ImmutableMap.of(),
-                ScriptExecutionProfile.SCHEMA);
-        while (traversal.hasNext()) {
-            traversal.next();
-        }
-        try {
-            traversal.close();
+        try (HugeScriptTraversal<?, ?> traversal = new HugeScriptTraversal<>(
+                graph.traversal(), "gremlin-groovy", gremlin, bindings,
+                ImmutableMap.of(), ScriptExecutionProfile.SCHEMA)) {
+            while (traversal.hasNext()) {
+                traversal.next();
+            }
+        } catch (RuntimeException e) {
+            throw e;
         } catch (Exception e) {
             throw new HugeException("Failed to init schema", e);
         }

@@ -58,7 +58,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public class ColdGremlinQueryTest {
 
     private enum Startup {
-        LEGACY, DEFAULT, AUTHENTICATED
+        LEGACY, DEFAULT, AUTHENTICATED, FORWARDED
     }
 
     @Test
@@ -95,9 +95,16 @@ public class ColdGremlinQueryTest {
         assertFirstQuery(Startup.AUTHENTICATED);
     }
 
+    @Test
+    public void testAuthenticatedForwardedPolicy() throws Exception {
+        assertFirstQuery(Startup.FORWARDED);
+    }
+
     private static void assertFirstQuery(Startup startup) throws Exception {
         boolean legacy = startup == Startup.LEGACY;
-        boolean authenticated = startup == Startup.AUTHENTICATED;
+        boolean authenticated = startup == Startup.AUTHENTICATED || startup == Startup.FORWARDED;
+        // A hostname keeps the HTTP forwarding route even on the same host.
+        String gremlinHost = startup == Startup.FORWARDED ? "localhost" : "127.0.0.1";
         Path sourceRoot = Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
                               .getParent().getParent();
         Path target = sourceRoot.resolve("hugegraph-server/hugegraph-dist/target");
@@ -149,7 +156,7 @@ public class ColdGremlinQueryTest {
             }
             Files.writeString(gremlinConfig, yaml + "\nhost: 127.0.0.1\nport: " + gremlinPort + "\n");
             Files.writeString(restConfig, auth + "restserver.url=http://127.0.0.1:" + restPort + "\n" +
-                                          "gremlinserver.url=127.0.0.1:" + gremlinPort + "\n" +
+                                          "gremlinserver.url=http://" + gremlinHost + ":" + gremlinPort + "\n" +
                                           "graphs=" + graphs + "\n" +
                                           "memory_monitor.threshold=1.0\n");
             server = startJvm(sourceRoot, output, legacy ? "legacy" : "default",
@@ -166,6 +173,9 @@ public class ColdGremlinQueryTest {
             if (authenticated) {
                 assertAuthenticatedQuery(client, gremlinUrl);
                 assertAuthenticatedQuery(client, restUrl + "/gremlin");
+                String jobs = restUrl + "/graphspaces/DEFAULT/graphs/hugegraph/jobs/gremlin";
+                Response job = postGremlin(client, jobs, "{\"gremlin\":\"1+1\"}", "unprivileged");
+                Assert.assertEquals(job.body(), 403, job.status());
                 return;
             }
             Response response = gremlin(client, gremlinUrl, "g.V().hasLabel('cold_start').count()");
@@ -315,8 +325,11 @@ public class ColdGremlinQueryTest {
         Assert.assertEquals(result.body(), 1, new ObjectMapper().readTree(result.body())
                 .path("result").path("data").get(0).asInt());
         Response denied = gremlin(client, url, query, "unprivileged");
-        Assert.assertNotEquals(denied.body(), 200, denied.status());
+        Assert.assertEquals(denied.body(), 403, denied.status());
         Assert.assertTrue(denied.body(), denied.body().contains("Permission denied"));
+        Response scalar = gremlin(client, url, "1+1", "unprivileged");
+        Assert.assertEquals(scalar.body(), 403, scalar.status());
+        Assert.assertEquals(200, gremlin(client, url, "1+1", "admin").status());
         Response blocked = gremlin(client, url, "Thread.sleep(1)", "admin");
         Assert.assertNotEquals(blocked.body(), 200, blocked.status());
         Assert.assertTrue(blocked.body(), blocked.body().contains("SCRIPT_COMPILE_DENIED"));
@@ -328,6 +341,11 @@ public class ColdGremlinQueryTest {
         ObjectMapper mapper = new ObjectMapper();
         String body = mapper.createObjectNode().put("gremlin", script).put("language", "gremlin-groovy")
                             .set("aliases", mapper.createObjectNode().put("g", "__g_DEFAULT-hugegraph")).toString();
+        return postGremlin(client, url, body, user);
+    }
+
+    private static Response postGremlin(HttpClient client, String url, String body, String user)
+            throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30));
         if (user != null) {
             String credentials = user + ":cold-query-fixture";

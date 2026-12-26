@@ -66,6 +66,7 @@ import org.apache.hugegraph.kvstore.KvStore;
 import org.apache.hugegraph.masterelection.GlobalMasterInfo;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Client;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Server;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
@@ -1267,8 +1268,14 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         }
 
         V result = ro.operated();
-        // Verify role permission
-        if (!RolePerm.match(role, actionPerm, ro)) {
+        // A script can also reach a registered graph through a global binding.
+        // Recheck its actual target without the legacy EXECUTE fallback.
+        boolean checkGremlin = actionPerm == HugePermission.EXECUTE &&
+                               ro.type() == ResourceType.GREMLIN && ScriptPolicyRuntime.enabled() &&
+                               !RolePermission.isAdmin(context.user().role());
+        boolean allowed = checkGremlin ? RolePerm.canExecute(context.user(), ro) :
+                          RolePerm.match(role, actionPerm, ro);
+        if (!allowed) {
             result = null;
         }
         // Verify permission for one access another, like: granted <= user role

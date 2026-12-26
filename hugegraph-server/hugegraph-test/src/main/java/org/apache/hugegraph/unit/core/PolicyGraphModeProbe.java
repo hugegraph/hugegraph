@@ -35,11 +35,13 @@ import org.apache.commons.configuration2.BaseConfiguration;
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.auth.AuthContext;
 import org.apache.hugegraph.auth.ContextGremlinServer;
 import org.apache.hugegraph.auth.HugeAuthenticator;
 import org.apache.hugegraph.auth.HugeGraphAuthProxy;
 import org.apache.hugegraph.auth.PolicyGremlinScriptEngineManager;
+import org.apache.hugegraph.auth.HugePermission;
 import org.apache.hugegraph.auth.RolePermission;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.core.GraphManager;
@@ -95,6 +97,11 @@ public final class PolicyGraphModeProbe {
             Assert.assertNull(System.getSecurityManager());
             PolicyScriptEngines.initializeServer();
             runOnWorker(() -> {
+                HugeException denied = Assert.assertThrows(HugeException.class, () -> GraphManager.prepareSchema(graph,
+                        "schema.propertyKey('discarded').asText().create(); Thread.sleep(1)"));
+                Assert.assertTrue(denied.getMessage(), denied.getMessage().contains("SCRIPT_COMPILE_DENIED"));
+                Assert.assertTrue(graph.schema().getPropertyKeys().stream()
+                                       .noneMatch(key -> "discarded".equals(key.name())));
                 GraphManager.prepareSchema(graph,
                         "schema.propertyKey('name').asText().ifNotExist().create(); " +
                         "schema.vertexLabel('person').properties('name').useCustomizeStringId().ifNotExist().create()");
@@ -212,6 +219,9 @@ public final class PolicyGraphModeProbe {
                 Assert.assertEquals(0L, engine.compilationCount());
                 Assert.assertEquals(2L, (long) engine.metrics().get("gremlinParseMisses"));
 
+                RolePermission reader = RolePermission.role("DEFAULT", "policy_graph", HugePermission.READ);
+                TaskManager.setContext(new HugeAuthenticator.User("data_reader", reader).toJson());
+                Assert.assertThrows(ScriptException.class, () -> engine.eval(source, bindings));
                 // Changing the requesting user must not reuse the previous traversal's permissions.
                 RolePermission readOnly = RolePermission.fromJson("""
                         {"roles":{"DEFAULT":{"policy_graph":{

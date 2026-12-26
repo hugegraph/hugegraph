@@ -81,6 +81,7 @@ import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.ProcessingException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -217,6 +218,13 @@ public final class EmbeddedGremlinRestExecutor implements GremlinRestExecutor {
             try {
                 decoded = HttpHandlerUtil.getRequestMessageFromHttpRequest(http);
                 request = this.guard == null ? decoded : this.guard.validateHttp(decoded);
+                if (this.guard != null) {
+                    HugeGraphAuthProxy.Context caller = HugeGraphAuthProxy.getContext();
+                    this.guard.authorize(request, caller == null ? null : caller.user());
+                }
+            } catch (ForbiddenException denied) {
+                UUID id = decoded == null ? UUID.randomUUID() : decoded.getRequestId();
+                return error(403, id, ScriptRequestGuard.ACCESS_DENIED, null);
             } catch (RuntimeException e) {
                 if (this.guard != null) {
                     UUID id = decoded == null ? UUID.randomUUID() : decoded.getRequestId();

@@ -19,13 +19,18 @@ package org.apache.hugegraph.auth;
 
 import java.util.Map;
 
+import org.apache.hugegraph.auth.HugeAuthenticator.RolePerm;
+import org.apache.hugegraph.auth.HugeAuthenticator.User;
 import org.apache.hugegraph.security.script.ScriptBindings;
 import org.apache.hugegraph.security.script.ScriptBytecodePolicy;
 import org.apache.hugegraph.security.script.ScriptExecutionBudget;
 import org.apache.tinkerpop.gremlin.process.traversal.Bytecode;
 import org.apache.tinkerpop.gremlin.process.traversal.GraphOp;
+import org.apache.tinkerpop.gremlin.process.traversal.TraversalSource;
 import org.apache.tinkerpop.gremlin.server.GraphManager;
 import org.apache.tinkerpop.gremlin.server.Settings;
+import org.apache.tinkerpop.gremlin.server.auth.AuthenticatedUser;
+import org.apache.tinkerpop.gremlin.server.handler.StateKey;
 import org.apache.tinkerpop.gremlin.util.Tokens;
 import org.apache.tinkerpop.gremlin.util.message.RequestMessage;
 import org.apache.tinkerpop.gremlin.util.message.ResponseMessage;
@@ -33,8 +38,11 @@ import org.apache.tinkerpop.gremlin.util.message.ResponseStatusCode;
 
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import jakarta.ws.rs.ForbiddenException;
 
 public final class ScriptRequestGuard extends ChannelInboundHandlerAdapter {
+
+    public static final String ACCESS_DENIED = "Permission denied for Gremlin execution";
 
     private final long timeout;
     private final GraphManager graphs;
@@ -59,12 +67,79 @@ public final class ScriptRequestGuard extends ChannelInboundHandlerAdapter {
         }
         RequestMessage request = (RequestMessage) message;
         try {
-            context.fireChannelRead(this.validate(request));
+            RequestMessage checked = this.validate(request);
+            if (Tokens.OPS_EVAL.equals(request.getOp()) || Tokens.OPS_BYTECODE.equals(request.getOp())) {
+                this.authorize(checked, context.channel().attr(StateKey.AUTHENTICATED_USER).get());
+            }
+            context.fireChannelRead(checked);
+        } catch (ForbiddenException denied) {
+            context.writeAndFlush(ResponseMessage.build(request).code(ResponseStatusCode.FORBIDDEN)
+                                                 .statusMessage(ACCESS_DENIED).create());
         } catch (IllegalArgumentException error) {
             context.writeAndFlush(ResponseMessage.build(request)
                     .code(ResponseStatusCode.REQUEST_ERROR_INVALID_REQUEST_ARGUMENTS)
                     .statusMessage(error.getMessage()).create());
         }
+    }
+
+    /**
+     * Require an execution grant even for expressions that never create a traversal.
+     * Resolve the actual server bindings on each request. Traversal and element
+     * permissions are still enforced when the script uses a graph.
+     */
+    public void authorize(RequestMessage request, AuthenticatedUser principal) {
+        if (this.settings == null || !ContextGremlinServer.requiresAuthGraph(this.settings)) {
+            return;
+        }
+        if (!(principal instanceof User user) || HugeAuthenticator.USER_ANONY.equals(user.username())) {
+            throw denied();
+        }
+        if (RolePermission.isAdmin(user.role())) {
+            return;
+        }
+        Object aliases = request.getArgs().get(Tokens.ARGS_ALIASES);
+        if (aliases instanceof Map<?, ?> targets && !targets.isEmpty()) {
+            for (Object target : targets.values()) {
+                if (!(target instanceof String name)) {
+                    throw denied();
+                }
+                this.authorizeBinding(user, name);
+            }
+            return;
+        }
+        // Without aliases a script can use the server's global graph names.
+        // Do not pick an arbitrary graph as its permission scope.
+        var names = this.graphs.getGraphNames();
+        if (names.isEmpty()) {
+            throw denied();
+        }
+        for (String name : names) {
+            this.authorizeBinding(user, name);
+        }
+    }
+
+    private void authorizeBinding(User user, String name) {
+        Object graph = this.graphs.getGraph(name);
+        if (graph == null) {
+            TraversalSource source = this.graphs.getTraversalSource(name);
+            graph = source == null ? null : source.getGraph();
+        }
+        if (!(graph instanceof HugeGraphAuthProxy proxy)) {
+            throw denied();
+        }
+        requireExecute(user, proxy.graphSpace(), proxy.originGraph().name());
+    }
+
+    public static void requireExecute(User user, String space, String graph) {
+        ResourceObject<?> resource = ResourceObject.of(space, graph, ResourceType.GREMLIN,
+                                                       HugeResource.NameObject.ANY);
+        if (!RolePerm.canExecute(user, resource)) {
+            throw denied();
+        }
+    }
+
+    private static ForbiddenException denied() {
+        return new ForbiddenException(ACCESS_DENIED);
     }
 
     /** Apply the same contract to the listener and in-process REST requests. */
