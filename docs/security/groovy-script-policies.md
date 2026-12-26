@@ -1,18 +1,24 @@
 # Groovy script policies
 
-Groovy policies are opt-in. Set the JVM system property
-`hugegraph.script.security.mode` in the deployment's Java options before startup.
-The mode remains fixed for the lifetime of the JVM.
+Server and Store use `policy` by default. The JVM reads
+`hugegraph.script.security.mode` once at startup.
 
 | Mode | Behavior |
 | --- | --- |
-| `legacy` (default) | Keep the existing Groovy execution paths and authorization. |
-| `policy` | Apply script policies without a SecurityManager; startup rejects an installed SecurityManager. |
+| `policy` (default) | Apply script policies. Startup rejects an installed SecurityManager. |
+| `legacy` | Use the previous Groovy execution paths and authorization. |
 
-Only these two values are accepted. The earlier development names `combined` and
-`policy-only` are rejected at startup. To enable policies, set
-`-Dhugegraph.script.security.mode=policy` on Server and on Store nodes that evaluate
-scan filters. A missing property selects `legacy`; changing modes requires a restart.
+Only these two values are accepted. Before upgrading, test existing scripts,
+serializers and plugins with the default mode. Remove any option that installs
+a SecurityManager. The Server launcher flag `-s false` does not turn off script
+policies. Use `-Dhugegraph.script.security.mode=policy` to select the default
+explicitly.
+
+If compatibility requires the previous behavior, set
+`-Dhugegraph.script.security.mode=legacy` in the Java options for each affected
+Server and Store process and restart it. Keep the Server security check enabled
+in legacy mode. This removes the new script restrictions. Limit access until
+the scripts have been migrated, then remove the override and restart.
 
 In `policy` mode, Server and Store check the compiler at startup. A negative probe must
 be rejected by the policy at compile time. A successful compilation, a timeout,
@@ -27,8 +33,7 @@ The policies cover three execution profiles:
 Policy checks cover compilation, permitted method signatures, bindings, results,
 and execution budgets. Ordinary graph authorization remains active. Session
 requests retain their transaction handling and supported data values. Unsupported
-constructs fail with a script policy error; enabling a policy mode can require
-changes to existing scripts. The policy mode has not been qualified as a
+constructs fail with a script policy error. The policy mode has not been qualified as a
 replacement for every deployment security control.
 
 ## Protocol and extension boundaries
@@ -49,6 +54,20 @@ instances before registering traversal sources, and applies the same rule to
 graph creation events. Request aliases, retained Session bindings and the final
 Cypher graph selection are checked again, including Cypher's default-graph path.
 No-auth deployments can continue to use raw graphs.
+
+Use the REST management APIs for accounts, groups and roles. The query policy
+does not expose the graph's authentication manager, even to an administrator.
+A policy rejection happens before the management API can check a user's role.
+For graph queries, granting Gremlin EXECUTE does not grant WRITE or DELETE.
+
+REST GET and POST to `/gremlin` apply the same request policy through the
+[embedded route](../gremlin-rest-execution.md) and HTTP forwarding. With
+forwarding, verify the mode and authentication on the target listener as well.
+
+Check the effective mode on each Server and Store after restart, including
+on replacement replicas. Keep the listeners on trusted networks, limit process
+credentials and apply container memory and concurrency limits. Verify allowed
+reads and denied writes with a read-only account before switching traffic.
 
 Cypher retains its trusted translator and native predicates. Policy mode uses an
 empty procedure context instead of the global plugin registry, so plugin `CALL`

@@ -93,7 +93,7 @@ for filename in ("server-tests.yml", "pd-store-ci.yml"):
         github = SimpleNamespace(ref_name=ref, head_ref=head, base_ref=base, event_name=event)
         for backend in ("memory", "rocksdb", "hbase"):
             enabled = full and (filename == "pd-store-ci.yml" or backend != "hbase")
-            expected = ["legacy", "policy"] if enabled else ["legacy"]
+            expected = ["policy", "legacy"] if enabled else ["policy"]
             actual = eval(matrix, {"__builtins__": {}},
                           {"github": github, "inputs": SimpleNamespace(backend=backend),
                            "startsWith": str.startswith, "fromJSON": json.loads})
