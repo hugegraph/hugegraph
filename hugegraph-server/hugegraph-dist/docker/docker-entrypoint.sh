@@ -332,7 +332,10 @@ export HG_SERVER_INIT_COMPLETE_MARKER="${INIT_MARKER_PATH}"
 if [[ ! -f "${INIT_MARKER_PATH}" ]]; then
     (
         export PD_AUTH_PASSWORD
-        exec env "${WAIT_ENV[@]}" ./bin/wait-storage.sh
+        if (( ${#WAIT_ENV[@]} > 0 )); then
+            exec env "${WAIT_ENV[@]}" ./bin/wait-storage.sh
+        fi
+        exec ./bin/wait-storage.sh
     )
     unset PD_AUTH_PASSWORD
 
