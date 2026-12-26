@@ -38,6 +38,7 @@ import org.apache.hugegraph.job.EphemeralJob;
 import org.apache.hugegraph.job.EphemeralJobBuilder;
 import org.apache.hugegraph.job.GremlinJob;
 import org.apache.hugegraph.job.JobBuilder;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.task.HugeTask;
 import org.apache.hugegraph.task.StandardTaskScheduler;
 import org.apache.hugegraph.task.TaskCallable;
@@ -624,18 +625,24 @@ public class TaskCoreTest extends BaseCoreTest {
         TaskScheduler scheduler = graph.taskScheduler();
 
         GremlinRequest request = new GremlinRequest();
-        request.gremlin("sleep(100); 3 + 5");
+        request.gremlin("3 + 5");
+        BlockingCallable.reset();
 
         JobBuilder<Object> builder = JobBuilder.of(graph);
         builder.name("test-job-gremlin")
                .input(request.toJson())
-               .job(new GremlinJob());
+               .job(new BlockingGremlinJob());
 
         HugeTask<Object> task = builder.schedule();
-        Assert.assertEquals("test-job-gremlin", task.name());
-        Assert.assertEquals("gremlin", task.type());
-        Assert.assertFalse(task.completed());
-        Assert.assertNull(task.result());
+        try {
+            Assert.assertTrue(BlockingCallable.awaitStarted());
+            Assert.assertEquals("test-job-gremlin", task.name());
+            Assert.assertEquals("gremlin", task.type());
+            Assert.assertFalse(task.completed());
+            Assert.assertNull(task.result());
+        } finally {
+            BlockingCallable.release();
+        }
 
         task = scheduler.waitUntilTaskCompleted(task.id(), 10);
         Assert.assertEquals("test-job-gremlin", task.name());
@@ -668,9 +675,9 @@ public class TaskCoreTest extends BaseCoreTest {
                         "schema.edgeLabel('knows').sourceLabel('person1').targetLabel('person2')." +
                         "properties('date').ifNotExist().create();" +
                         "for(int i = 0; i < 1000; i++) {" +
-                        "  p1=graph.addVertex(T.label,'person1','name','p1-'+i,'age',29);" +
-                        "  p2=graph.addVertex(T.label,'person2','name','p2-'+i,'age',27);" +
-                        "  p1.addEdge('knows',p2,'date','2016-01-10');" +
+                        "  g.addV('person1').property('name','p1-'+i).property('age',29).as('p1')" +
+                        "   .addV('person2').property('name','p2-'+i).property('age',27)" +
+                        "   .addE('knows').from('p1').property('date','2016-01-10').iterate();" +
                         "}";
 
         HugeTask<Object> task = runGremlinJob(script);
@@ -737,7 +744,7 @@ public class TaskCoreTest extends BaseCoreTest {
                         " .addE('next').from('e').to('f').property('name','ef')" +
                         " .addE('next').from('f').to('d').property('name','fd')" +
                         " .iterate();" +
-                        "g.tx().commit(); g.E().count();";
+                        "g.E().count();";
 
         HugeTask<Object> task = runGremlinJob(script);
         task = scheduler.waitUntilTaskCompleted(task.id(), 10);
@@ -911,8 +918,8 @@ public class TaskCoreTest extends BaseCoreTest {
         task = builder.schedule();
         task = scheduler.waitUntilTaskCompleted(task.id(), 10);
         Assert.assertEquals(TaskStatus.FAILED, task.status());
-        Assert.assertContains("test is not an available GremlinScriptEngine",
-                              task.result());
+        Assert.assertContains(ScriptPolicyRuntime.enabled() ? "SCRIPT_LANGUAGE_DENIED" :
+                              "test is not an available GremlinScriptEngine", task.result());
     }
 
     @Test
@@ -957,21 +964,22 @@ public class TaskCoreTest extends BaseCoreTest {
         HugeGraph graph = graph();
         TaskScheduler scheduler = graph.taskScheduler();
 
-        HugeTask<Object> task = runGremlinJob("Thread.sleep(1000 * 10);");
+        BlockingCallable.reset();
+        HugeTask<Object> task = runGremlinJob("1+2", new BlockingGremlinJob());
+        try {
+            Assert.assertTrue(BlockingCallable.awaitStarted());
+            task = scheduler.task(task.id());
+            scheduler.cancel(task);
 
-        sleepAWhile(200 * 6);
-        task = scheduler.task(task.id());
-        scheduler.cancel(task);
-
-        task = scheduler.task(task.id());
-        // For DistributedTaskScheduler, local cancel may result in CANCELLED directly
-        // (task thread updates status after being interrupted)
-        // or CANCELLING (if task hasn't processed the interrupt yet)
-        Assert.assertTrue("Task status should be CANCELLING or CANCELLED, but was " + task.status(),
-                          task.status() == TaskStatus.CANCELLING ||
-                          task.status() == TaskStatus.CANCELLED);
-
-        task = scheduler.waitUntilTaskCompleted(task.id(), 10);
+            // Keep the worker blocked until distributed cancellation is observed.
+            task = scheduler.task(task.id());
+            Assert.assertTrue("Unexpected cancellation state " + task.status(),
+                              task.status() == TaskStatus.CANCELLING ||
+                              task.status() == TaskStatus.CANCELLED);
+            task = scheduler.waitUntilTaskCompleted(task.id(), 10);
+        } finally {
+            BlockingCallable.release();
+        }
         Assert.assertEquals(TaskStatus.CANCELLED, task.status());
         Assert.assertEquals("test-gremlin-job", task.name());
         Assert.assertTrue(task.result(), task.result() == null ||
@@ -985,6 +993,17 @@ public class TaskCoreTest extends BaseCoreTest {
         task2 = scheduler.task(task2.id());
         Assert.assertEquals(TaskStatus.SUCCESS, task2.status());
         Assert.assertEquals("3", task2.result());
+
+        if (ScriptPolicyRuntime.enabled()) {
+            // A policy rejection is terminal, even after cancellation is requested.
+            HugeTask<Object> denied = runGremlinJob("Thread.sleep(1)");
+            denied = scheduler.waitUntilTaskCompleted(denied.id(), 10);
+            Assert.assertEquals(TaskStatus.FAILED, denied.status());
+            Assert.assertContains("SCRIPT_COMPILE_DENIED", denied.result());
+            scheduler.cancel(denied);
+            Assert.assertEquals(TaskStatus.FAILED, scheduler.task(denied.id()).status());
+            return;
+        }
 
         // Cancel failure task with big results (job size exceeded limit)
         String bigList = "def l=[]; for (i in 1..800001) l.add(i); l;";
@@ -1029,15 +1048,8 @@ public class TaskCoreTest extends BaseCoreTest {
         TaskScheduler scheduler = graph.taskScheduler();
 
         BlockingCallable.reset();
-        String gremlin = "import org.apache.hugegraph.core.TaskCoreTest.BlockingCallable;" +
-                         "println('task start');" +
-                         "for(int i=gremlinJob.progress(); i<=10; i++) {" +
-                         "  gremlinJob.updateProgress(i);" +
-                         "  if (i == 1) BlockingCallable.pause();" +
-                         "  Thread.sleep(200); " +
-                         "  println('sleep=>'+i);" +
-                         "}; 100;";
-        HugeTask<Object> task = runGremlinJob(gremlin);
+        HugeTask<Object> task = runGremlinJob("gremlinJob.updateProgress(10); 100",
+                                              new BlockingGremlinJob());
 
         try {
             // RUNNING is set before script evaluation; wait for real progress.
@@ -1107,7 +1119,22 @@ public class TaskCoreTest extends BaseCoreTest {
         }
     }
 
+    // Coordinate worker lifecycle in Java. The script only needs the public job API.
+    public static class BlockingGremlinJob extends GremlinJob {
+
+        @Override
+        public Object execute() throws Exception {
+            this.updateProgress(1);
+            BlockingCallable.pause();
+            return super.execute();
+        }
+    }
+
     private HugeTask<Object> runGremlinJob(String gremlin) {
+        return runGremlinJob(gremlin, new GremlinJob());
+    }
+
+    private HugeTask<Object> runGremlinJob(String gremlin, GremlinJob job) {
         HugeGraph graph = graph();
 
         GremlinRequest request = new GremlinRequest();
@@ -1116,7 +1143,7 @@ public class TaskCoreTest extends BaseCoreTest {
         JobBuilder<Object> builder = JobBuilder.of(graph);
         builder.name("test-gremlin-job")
                .input(request.toJson())
-               .job(new GremlinJob());
+               .job(job);
 
         return builder.schedule();
     }
