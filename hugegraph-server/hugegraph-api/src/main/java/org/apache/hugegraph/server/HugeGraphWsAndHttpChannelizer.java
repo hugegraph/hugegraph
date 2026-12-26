@@ -17,7 +17,10 @@
 
 package org.apache.hugegraph.server;
 
+import org.apache.hugegraph.auth.GremlinConnectionAuth;
+import org.apache.hugegraph.auth.StandardAuthenticator;
 import org.apache.tinkerpop.gremlin.server.AbstractChannelizer;
+import org.apache.tinkerpop.gremlin.server.handler.SaslAuthenticationHandler;
 import org.apache.tinkerpop.gremlin.server.handler.WsAndHttpChannelizerHandler;
 import org.apache.tinkerpop.gremlin.server.util.ServerGremlinExecutor;
 import org.apache.tinkerpop.gremlin.util.MessageSerializer;
@@ -48,6 +51,13 @@ public class HugeGraphWsAndHttpChannelizer extends AbstractChannelizer {
     @Override
     public void configure(ChannelPipeline pipeline) {
         this.handler.configure(pipeline);
+        if (this.authenticator instanceof StandardAuthenticator &&
+            pipeline.get(PIPELINE_AUTHENTICATOR) instanceof SaslAuthenticationHandler) {
+            // SASL removes itself and replays pending requests through this handler.
+            pipeline.addAfter(PIPELINE_AUTHENTICATOR, "hugegraph-connection-auth",
+                              new GremlinConnectionAuth(this.gremlinExecutorService,
+                                                        this.settings.maxWorkQueueSize));
+        }
         pipeline.addAfter(PIPELINE_HTTP_REQUEST_DECODER,
                           "WsAndHttpChannelizerHandler", this.handler);
     }

@@ -206,12 +206,15 @@ public class StandardAuthenticator implements HugeAuthenticator {
         }
     }
 
-    private class TokenSaslAuthenticator implements SaslNegotiator {
+    final class TokenSaslAuthenticator implements SaslNegotiator {
 
         private static final byte NUL = 0;
         private String username;
         private String password;
         private String token;
+        private User owner;
+        private long created;
+        private long updated;
 
         @Override
         public byte[] evaluateResponse(final byte[] clientResponse) throws AuthenticationException {
@@ -236,7 +239,54 @@ public class StandardAuthenticator implements HugeAuthenticator {
             credentials.put(KEY_PASSWORD, password);
             credentials.put(KEY_TOKEN, token);
 
-            return authenticate(credentials);
+            try {
+                User user = authenticate(credentials);
+                HugeUser account = authManager().findUser(user.username());
+                if (account == null) {
+                    throw new AuthenticationException("Account unavailable");
+                }
+                // Snapshot the grant, independent of any mutable user cache.
+                this.owner = User.fromJson(user.toJson());
+                this.created = account.create().getTime();
+                this.updated = account.update().getTime();
+                return user;
+            } catch (RuntimeException failure) {
+                GremlinConnectionAuth.logStoreFailure("login", failure);
+                throw new AuthenticationException("Account unavailable", failure);
+            } finally {
+                this.password = null;
+                if (this.token != null) {
+                    this.username = this.owner == null ? null : this.owner.username();
+                }
+                if (this.owner == null) {
+                    this.token = null;
+                }
+            }
+        }
+
+        boolean isCurrent(User user) {
+            if (!user.equals(this.owner)) {
+                return false;
+            }
+            AuthManager manager = authManager();
+            if (this.token != null) {
+                UserWithRole login = manager.validateUser(this.token);
+                if (login == null || !user.username().equals(login.username()) ||
+                    login.role() == null || ROLE_NONE.equals(login.role())) {
+                    return false;
+                }
+                if (!USER_ADMIN.equals(login.username()) && !this.owner.role().equals(login.role())) {
+                    return false;
+                }
+            }
+            HugeUser account = manager.findUser(user.username());
+            if (account == null || account.create().getTime() != this.created ||
+                account.update().getTime() != this.updated) {
+                return false;
+            }
+            RolePermission current = USER_ADMIN.equals(user.username()) ?
+                                     ROLE_ADMIN : manager.rolePermission(account);
+            return this.owner.role().equals(current);
         }
 
         /**
@@ -249,6 +299,8 @@ public class StandardAuthenticator implements HugeAuthenticator {
         private void decode(byte[] bytes) throws AuthenticationException {
             this.username = null;
             this.password = null;
+            this.token = null;
+            this.owner = null;
 
             int end = bytes.length;
 

@@ -198,6 +198,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     }
 
     public static void runAsAdmin(Runnable runnable) {
+        runWithContext(Context.admin(), runnable);
+    }
+
+    static void runWithContext(Context context, Runnable runnable) {
         String oldAuthContext = AuthContext.getContext();
         Context oldContext = CONTEXTS.get();
         String oldGraphSpace = REQUEST_GRAPH_SPACE.get();
@@ -207,7 +211,11 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             CONTEXTS.remove();
             REQUEST_GRAPH_SPACE.remove();
             TaskManager.resetContext();
-            AuthContext.setContext(User.ADMIN.toJson());
+            if (context == Context.admin()) {
+                AuthContext.setContext(User.ADMIN.toJson());
+            } else {
+                setContext(context);
+            }
             runnable.run();
         } finally {
             if (oldAuthContext == null) {
