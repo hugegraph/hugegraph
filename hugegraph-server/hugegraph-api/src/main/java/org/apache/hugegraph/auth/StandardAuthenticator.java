@@ -270,7 +270,11 @@ public class StandardAuthenticator implements HugeAuthenticator {
             AuthManager manager = authManager();
             if (this.token != null) {
                 UserWithRole login = manager.validateUser(this.token);
-                if (login == null || !verifyRole(login.role()) || !user.username().equals(login.username())) {
+                if (login == null || !user.username().equals(login.username()) ||
+                    login.role() == null || ROLE_NONE.equals(login.role())) {
+                    return false;
+                }
+                if (!USER_ADMIN.equals(login.username()) && !this.owner.role().equals(login.role())) {
                     return false;
                 }
             }

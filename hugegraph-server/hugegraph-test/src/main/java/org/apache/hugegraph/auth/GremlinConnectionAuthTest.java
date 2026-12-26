@@ -120,6 +120,23 @@ public class GremlinConnectionAuthTest {
     }
 
     @Test
+    public void testChangedTokenGrantClosesConnection() {
+        login(true);
+        Mockito.when(this.manager.validateUser("ticket")).thenReturn(
+                new UserWithRole(this.account.id(), "reader", RolePermission.role("other", HugePermission.READ)));
+        rejectNext();
+    }
+
+    @Test
+    public void testMissingLoginCannotDispatch() {
+        login(false);
+        this.channel.attr(StateKey.NEGOTIATOR).set(null);
+        RequestMessage request = request(Tokens.OPS_EVAL);
+        this.channel.writeInbound(request);
+        assertRejected(request);
+    }
+
+    @Test
     public void testUpdatedAccountRequiresNewLogin() {
         login(false);
         this.account.update(new Date(this.account.update().getTime() + 1L));
@@ -249,6 +266,10 @@ public class GremlinConnectionAuthTest {
 
     private void reject(RequestMessage request) {
         check();
+        assertRejected(request);
+    }
+
+    private void assertRejected(RequestMessage request) {
         ResponseMessage denied = this.channel.readOutbound();
         Assert.assertEquals(request.getRequestId(), denied.getRequestId());
         Assert.assertEquals(ResponseStatusCode.UNAUTHORIZED, denied.getStatus().getCode());
