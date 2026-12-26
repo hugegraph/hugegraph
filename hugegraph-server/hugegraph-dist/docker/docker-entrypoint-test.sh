@@ -35,6 +35,11 @@ backend=rocksdb
 EOF
 cat > "${TEST_HOME}/bin/start-hugegraph.sh" <<'EOF'
 #!/usr/bin/env bash
+if [[ -n "${PASSWORD+x}" || -n "${HG_SERVER_AUTH_TOKEN_SECRET+x}" || -n "${PD_AUTH_PASSWORD+x}" ||
+      -n "${AUTH_TOKEN_SECRET_ENCODED+x}" || -n "${AUTH_ADMIN_PASSWORD_ENCODED+x}" ]]; then
+    echo "unexpected bootstrap credential in ${0##*/}" >&2
+    exit 91
+fi
 # One argument per line, so an assertion can read the exact -t value rather
 # than substring-matching a flattened "$*", where -t 1200 contains -t 120.
 printf '%s\n' "$@" > ./docker/start-hugegraph-argv
@@ -43,6 +48,11 @@ exit 0
 EOF
 cat > "${TEST_HOME}/bin/init-store.sh" <<'EOF'
 #!/usr/bin/env bash
+if [[ -n "${PASSWORD+x}" || -n "${HG_SERVER_AUTH_TOKEN_SECRET+x}" || -n "${PD_AUTH_PASSWORD+x}" ||
+      -n "${AUTH_TOKEN_SECRET_ENCODED+x}" || -n "${AUTH_ADMIN_PASSWORD_ENCODED+x}" ]]; then
+    echo "unexpected bootstrap credential in ${0##*/}" >&2
+    exit 91
+fi
 printf 'called\n' >> ./docker/init-store-calls
 printf '%s' "${LC_ALL-}" > ./docker/init-store-locale
 if IFS= read -r password; then
@@ -58,6 +68,11 @@ wait_for_startup() { return 0; }
 EOF
 cat > "${TEST_HOME}/bin/enable-auth.sh" <<'EOF'
 #!/usr/bin/env bash
+if [[ -n "${PASSWORD+x}" || -n "${HG_SERVER_AUTH_TOKEN_SECRET+x}" || -n "${PD_AUTH_PASSWORD+x}" ||
+      -n "${AUTH_TOKEN_SECRET_ENCODED+x}" || -n "${AUTH_ADMIN_PASSWORD_ENCODED+x}" ]]; then
+    echo "unexpected bootstrap credential in ${0##*/}" >&2
+    exit 91
+fi
 printf 'called\n' >> ./docker/enable-auth-calls
 EOF
 cat > "${TEST_HOME}/bin/wait-partition.sh" <<'EOF'
@@ -66,6 +81,12 @@ exit 0
 EOF
 cat > "${TEST_HOME}/bin/wait-storage.sh" <<'EOF'
 #!/usr/bin/env bash
+if [[ -n "${PASSWORD+x}" || -n "${HG_SERVER_AUTH_TOKEN_SECRET+x}" ]]; then
+    exit 92
+fi
+if [[ "${PD_AUTH_PASSWORD:-}" == "probe-test-only" ]]; then
+    touch ./docker/pd-probe-auth
+fi
 exit 0
 EOF
 chmod +x "${TEST_HOME}/bin/"*.sh
@@ -270,9 +291,22 @@ grep -Fqx 'auth.admin_pa=Strong\\Pass\u00209!' \
 rm -f "${TEST_HOME}/docker/init_complete"
 (
     cd "${TEST_HOME}"
-    PASSWORD=-n bash ./docker-entrypoint.sh
+    PD_AUTH_PASSWORD=probe-test-only PASSWORD=-n bash ./docker-entrypoint.sh
 )
 grep -Fqx -- '-n' "${TEST_HOME}/docker/init-store-password"
+[[ -e "${TEST_HOME}/docker/pd-probe-auth" ]]
+for config in conf/rest-server.properties conf/graphs/hugegraph.properties; do
+    [[ -z "$(find "${TEST_HOME}/${config}" -perm /077 -print)" ]]
+done
+
+# An existing marker skips wait-storage, including its credential cleanup.
+(
+    cd "${TEST_HOME}"
+    touch docker/init_complete
+    PASSWORD=restart-test PD_AUTH_PASSWORD=probe-test-only \
+        HG_SERVER_AUTH_TOKEN_SECRET=12345678901234567890123456789012 bash ./docker-entrypoint.sh
+    rm docker/init_complete
+)
 
 # The value start-hugegraph.sh actually received for -t, read from the
 # recorded argument vector so that -t 1200 can never satisfy an assertion
