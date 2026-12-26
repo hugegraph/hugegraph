@@ -76,7 +76,6 @@ import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.structure.HugeFeatures;
-import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.task.HugeTask;
 import org.apache.hugegraph.task.ServerInfoManager;
 import org.apache.hugegraph.task.TaskManager;
@@ -559,9 +558,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
     @Override
     public Vertex addVertex(Object... keyValues) {
-        return verifyElemPermission(HugePermission.WRITE, () -> {
-            return (HugeVertex) this.hugegraph.addVertex(keyValues);
-        });
+        return this.hugegraph.addVertexWithCheck(
+                vertex -> verifyElemPermission(HugePermission.WRITE, vertex), keyValues);
     }
 
     @Override
@@ -589,9 +587,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
     @Override
     public Edge addEdge(Edge edge) {
-        return verifyElemPermission(HugePermission.WRITE, () -> {
-            return (HugeEdge) this.hugegraph.addEdge(edge);
-        });
+        this.canAddEdge(edge);
+        return this.hugegraph.addEdge(edge);
     }
 
     @Override

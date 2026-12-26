@@ -211,6 +211,24 @@ public final class PolicyGraphModeProbe {
                 Assert.assertEquals(2L, engine.eval(source, bindings));
                 Assert.assertEquals(0L, engine.compilationCount());
                 Assert.assertEquals(2L, (long) engine.metrics().get("gremlinParseMisses"));
+
+                // Changing the requesting user must not reuse the previous traversal's permissions.
+                RolePermission readOnly = RolePermission.fromJson("""
+                        {"roles":{"DEFAULT":{"policy_graph":{
+                          "READ":{"ALL":[{"type":"ALL"}]},
+                          "EXECUTE":{"ALL":[{"type":"ALL"}]}
+                        }}}}
+                        """);
+                TaskManager.setContext(new HugeAuthenticator.User("reader", readOnly).toJson());
+                Assert.assertEquals(2L, engine.eval(source, bindings));
+                Assert.assertThrows(ScriptException.class, () -> engine.eval(
+                        "g.addV('person').property(T.id, 'denied').property('name','denied').iterate()", bindings));
+                TaskManager.setContext(new HugeAuthenticator.User("admin", RolePermission.admin()).toJson());
+                Assert.assertEquals(2L, engine.eval(source, bindings));
+                SimpleBindings management = new SimpleBindings(Map.of("graph", proxy));
+                ScriptException denied = Assert.assertThrows(ScriptException.class,
+                        () -> engine.compile("graph.authManager(); 1", management));
+                Assert.assertTrue(denied.getMessage(), denied.getMessage().contains("SCRIPT_METHOD_DENIED"));
             } finally {
                 TaskManager.resetContext();
                 HugeGraphAuthProxy.resetContext();
