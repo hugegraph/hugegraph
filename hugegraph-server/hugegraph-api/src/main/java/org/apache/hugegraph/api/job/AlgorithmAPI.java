@@ -22,6 +22,7 @@ import java.util.Map;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.API;
 import org.apache.hugegraph.api.filter.StatusFilter.Status;
+import org.apache.hugegraph.auth.HugeAuthenticator;
 import org.apache.hugegraph.auth.HugeAuthenticator.RolePerm;
 import org.apache.hugegraph.auth.HugeAuthenticator.User;
 import org.apache.hugegraph.auth.HugeGraphAuthProxy;
@@ -35,6 +36,7 @@ import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.job.AlgorithmJob;
 import org.apache.hugegraph.job.JobBuilder;
 import org.apache.hugegraph.server.RestServer;
+import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.hugegraph.util.Log;
@@ -82,7 +84,8 @@ public class AlgorithmAPI extends API {
         HugeGraphAuthProxy.Context caller = null;
         if (manager.requireAuthentication()) {
             caller = HugeGraphAuthProxy.getContext();
-            if (caller == null || !canSubmit(caller.user(), graphSpace, graph)) {
+            if (caller == null || HugeAuthenticator.USER_ANONY.equals(caller.user().username()) ||
+                !canSubmit(manager, caller.user(), graphSpace, graph)) {
                 throw new ForbiddenException("Not allowed to submit an algorithm task");
             }
         }
@@ -110,7 +113,15 @@ public class AlgorithmAPI extends API {
         return ImmutableMap.of("task_id", builder.schedule().id());
     }
 
-    private static boolean canSubmit(User caller, String space, String graph) {
+    private static boolean canSubmit(GraphManager manager, User caller, String space, String graph) {
+        // Only PD-backed spaces can explicitly opt out of authorization.
+        // Standalone returns a synthetic DEFAULT space with auth=false.
+        if (manager.isPDEnabled()) {
+            GraphSpace target = manager.graphSpace(space);
+            if (target != null && !target.auth()) {
+                return true;
+            }
+        }
         // Match checkRequirement, task ID allocation and schedule on the
         // authenticated graph before any of them can allocate a task.
         ResourceObject<?> task = ResourceObject.of(space, graph, ResourceType.TASK,

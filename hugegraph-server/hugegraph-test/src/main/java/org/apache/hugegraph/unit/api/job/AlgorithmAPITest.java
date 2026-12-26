@@ -35,6 +35,7 @@ import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.task.HugeTask;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.type.HugeType;
@@ -125,6 +126,26 @@ public class AlgorithmAPITest {
 
     private void checkSubmitter() {
         User caller = new User("analyst", new Grants(SPACE, GRAPH, ResourceType.TASK));
+        AuthContext.setContext(caller.toJson());
+        Assert.assertEquals(Map.of("task_id", IdGenerator.of(42L)), this.submit());
+        Assert.assertEquals(caller, User.fromJson(this.task().context()));
+    }
+
+    @Test
+    public void testOnlyExplicitlyOpenPdSpaceSkipsGrants() {
+        GraphSpace target = new GraphSpace(SPACE);
+        target.auth(false);
+        Mockito.when(this.manager.graphSpace(SPACE)).thenReturn(target);
+        this.deny(RolePermission.NONE);
+
+        Mockito.when(this.manager.isPDEnabled()).thenReturn(true);
+        target.auth(true);
+        this.deny(RolePermission.NONE);
+        target.auth(false);
+        AuthContext.setContext(User.ANONYMOUS.toJson());
+        Assert.assertThrows(ForbiddenException.class, this::submit);
+
+        User caller = new User("member", RolePermission.NONE);
         AuthContext.setContext(caller.toJson());
         Assert.assertEquals(Map.of("task_id", IdGenerator.of(42L)), this.submit());
         Assert.assertEquals(caller, User.fromJson(this.task().context()));
