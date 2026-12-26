@@ -291,9 +291,15 @@ The weekly workflow selects Memory, RocksDB and HStore for the full TinkerPop
 Structure and Process suites in both modes. On `release-`, `test-` and
 `tinkerpop-` validation branches, the same suites run in the backend jobs
 selected by CI preflight. HStore remains subject to its job-selection input.
-The Server core tests use the selected matrix mode for scheduled Gremlin jobs.
 The HStore matrix applies the selected mode to both the Store service and the
 TinkerPop test JVM.
+
+The Server core tests use the matrix mode for scheduled Gremlin jobs.
+The authenticated API compatibility suite, including its Raft variant, uses
+`legacy` for administrative setup and cleanup scripts. Separate RocksDB startup
+tests use the default policy with standard authentication on both the Gremlin
+listener and REST endpoint. They check that an account without execution
+permission cannot reuse an administrator's query.
 
 Build the complete reactor with Java 17, then select the relevant policy tests:
 

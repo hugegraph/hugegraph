@@ -30,6 +30,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -38,12 +39,14 @@ import java.util.zip.GZIPInputStream;
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.auth.HugeUser;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.security.HugeSecurityManager;
 import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.Log;
+import org.apache.hugegraph.util.StringEncoding;
 import org.apache.tinkerpop.gremlin.groovy.jsr223.GremlinGroovyScriptEngine;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.junit.Assert;
@@ -53,6 +56,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 public class ColdGremlinQueryTest {
+
+    private enum Startup {
+        LEGACY, DEFAULT, AUTHENTICATED
+    }
 
     @Test
     public void testEarlyInitializationOnConfigurationFailure() throws Exception {
@@ -75,15 +82,22 @@ public class ColdGremlinQueryTest {
 
     @Test
     public void testFirstGremlinQueryThroughServerStartup() throws Exception {
-        assertFirstQuery(true);
+        assertFirstQuery(Startup.LEGACY);
     }
 
     @Test
     public void testFirstGremlinQueryWithDefaultPolicy() throws Exception {
-        assertFirstQuery(false);
+        assertFirstQuery(Startup.DEFAULT);
     }
 
-    private static void assertFirstQuery(boolean legacy) throws Exception {
+    @Test
+    public void testAuthenticatedDefaultPolicy() throws Exception {
+        assertFirstQuery(Startup.AUTHENTICATED);
+    }
+
+    private static void assertFirstQuery(Startup startup) throws Exception {
+        boolean legacy = startup == Startup.LEGACY;
+        boolean authenticated = startup == Startup.AUTHENTICATED;
         Path sourceRoot = Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
                               .getParent().getParent();
         Path target = sourceRoot.resolve("hugegraph-server/hugegraph-dist/target");
@@ -108,7 +122,8 @@ public class ColdGremlinQueryTest {
             // Seed in another JVM so neither schema creation nor a REST request
             // can initialize ConditionQuery in the server JVM under test.
             Path seedOutput = fixture.resolve("seed.log");
-            Process seed = startJvm(sourceRoot, seedOutput, "seed", graphConfig.toString());
+            Process seed = startJvm(sourceRoot, seedOutput, "seed", graphConfig.toString(),
+                                    Boolean.toString(authenticated));
             try {
                 Assert.assertTrue("Seed JVM timed out", seed.waitFor(60, TimeUnit.SECONDS));
                 Assert.assertEquals(Files.readString(seedOutput), 0, seed.exitValue());
@@ -121,15 +136,26 @@ public class ColdGremlinQueryTest {
             String yaml = Files.readString(staticDir.resolve("conf/gremlin-server.yaml"))
                                .replace("scripts/empty-sample.groovy",
                                         staticDir.resolve("scripts/empty-sample.groovy").toString());
-            Files.writeString(gremlinConfig, yaml + "\nhost: 127.0.0.1\nport: " + gremlinPort + "\n");
             Path restConfig = fixture.resolve("rest-server.properties");
-            Files.writeString(restConfig, "restserver.url=http://127.0.0.1:" + restPort + "\n" +
+            String auth = "";
+            if (authenticated) {
+                Files.writeString(graphConfig, Files.readString(graphConfig).replace(
+                        "org.apache.hugegraph.HugeFactory", "org.apache.hugegraph.auth.HugeFactoryAuthProxy"));
+                auth = "auth.authenticator=org.apache.hugegraph.auth.StandardAuthenticator\n";
+                yaml += "\nauthentication:\n" +
+                        "  authenticator: org.apache.hugegraph.auth.StandardAuthenticator\n" +
+                        "  authenticationHandler: org.apache.hugegraph.auth.WsAndHttpBasicAuthHandler\n" +
+                        "  config: {tokens: '" + restConfig + "'}\n";
+            }
+            Files.writeString(gremlinConfig, yaml + "\nhost: 127.0.0.1\nport: " + gremlinPort + "\n");
+            Files.writeString(restConfig, auth + "restserver.url=http://127.0.0.1:" + restPort + "\n" +
                                           "gremlinserver.url=127.0.0.1:" + gremlinPort + "\n" +
                                           "graphs=" + graphs + "\n" +
                                           "memory_monitor.threshold=1.0\n");
             server = startJvm(sourceRoot, output, legacy ? "legacy" : "default",
                               gremlinConfig.toString(), restConfig.toString());
-            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+            HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                                          .connectTimeout(Duration.ofSeconds(3)).build();
             String restUrl = "http://127.0.0.1:" + restPort;
             waitForServer(client, restUrl, server, output);
 
@@ -137,6 +163,11 @@ public class ColdGremlinQueryTest {
             // request reaches real Gremlin workers after the production constructor.
             ObjectMapper mapper = new ObjectMapper();
             String gremlinUrl = "http://127.0.0.1:" + gremlinPort + "/gremlin";
+            if (authenticated) {
+                assertAuthenticatedQuery(client, gremlinUrl);
+                assertAuthenticatedQuery(client, restUrl + "/gremlin");
+                return;
+            }
             Response response = gremlin(client, gremlinUrl, "g.V().hasLabel('cold_start').count()");
             Assert.assertEquals(response.body() + "\n" + Files.readString(output), 200, response.status());
             JsonNode result = mapper.readTree(response.body());
@@ -172,6 +203,14 @@ public class ColdGremlinQueryTest {
                 graph.schema().vertexLabel("cold_start").useCustomizeStringId().create();
                 graph.addVertex(T.id, "cold_start", T.label, "cold_start");
                 graph.tx().commit();
+                if (Boolean.parseBoolean(args[2])) {
+                    for (String name : List.of("admin", "unprivileged")) {
+                        HugeUser user = new HugeUser(name);
+                        user.password(StringEncoding.hashPassword("cold-query-fixture"));
+                        user.creator("system");
+                        graph.authManager().createUser(user);
+                    }
+                }
             } finally {
                 graph.close();
                 HugeFactory.shutdown(30L);
@@ -266,10 +305,36 @@ public class ColdGremlinQueryTest {
     }
 
     private static Response gremlin(HttpClient client, String url, String script) throws Exception {
+        return gremlin(client, url, script, null);
+    }
+
+    private static void assertAuthenticatedQuery(HttpClient client, String url) throws Exception {
+        String query = "g.V().hasLabel('cold_start').count()";
+        Response result = gremlin(client, url, query, "admin");
+        Assert.assertEquals(result.body(), 200, result.status());
+        Assert.assertEquals(result.body(), 1, new ObjectMapper().readTree(result.body())
+                .path("result").path("data").get(0).asInt());
+        Response denied = gremlin(client, url, query, "unprivileged");
+        Assert.assertNotEquals(denied.body(), 200, denied.status());
+        Assert.assertTrue(denied.body(), denied.body().contains("Permission denied"));
+        Response blocked = gremlin(client, url, "Thread.sleep(1)", "admin");
+        Assert.assertNotEquals(blocked.body(), 200, blocked.status());
+        Assert.assertTrue(blocked.body(), blocked.body().contains("SCRIPT_COMPILE_DENIED"));
+        Assert.assertEquals(200, gremlin(client, url, query, "admin").status());
+    }
+
+    private static Response gremlin(HttpClient client, String url, String script, String user)
+            throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         String body = mapper.createObjectNode().put("gremlin", script).put("language", "gremlin-groovy")
                             .set("aliases", mapper.createObjectNode().put("g", "__g_DEFAULT-hugegraph")).toString();
-        return send(client, HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30))
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30));
+        if (user != null) {
+            String credentials = user + ":cold-query-fixture";
+            request.header("Authorization", "Basic " + Base64.getEncoder()
+                    .encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
+        }
+        return send(client, request
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build());
     }
 
