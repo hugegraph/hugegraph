@@ -27,7 +27,6 @@ import org.apache.tinkerpop.gremlin.server.GraphManager;
 import org.apache.tinkerpop.gremlin.server.Settings;
 import org.apache.tinkerpop.gremlin.server.handler.HttpHandlerUtil;
 import org.apache.tinkerpop.gremlin.util.MessageSerializer;
-import org.apache.tinkerpop.gremlin.util.Tokens;
 import org.apache.tinkerpop.gremlin.util.message.RequestMessage;
 import org.apache.tinkerpop.gremlin.util.message.ResponseMessage;
 
@@ -86,16 +85,9 @@ public final class PolicyHttpGremlinEndpointHandler extends HttpGremlinRequestHa
                     // endpoint still owns the original reference count.
                     decoded = HttpHandlerUtil.getRequestMessageFromHttpRequest(
                             request.duplicate(), this.serializers);
-                    if ("session".equals(decoded.getProcessor())) {
-                        throw new IllegalArgumentException("SCRIPT_HTTP_SESSION_UNSUPPORTED");
-                    }
-                    checked = this.guard.validate(decoded);
-                    rejectTimeoutOverride(decoded, checked);
+                    checked = this.guard.validateHttp(decoded);
                 } catch (Exception error) {
-                    String reason = error instanceof IllegalArgumentException &&
-                                    error.getMessage() != null &&
-                                    error.getMessage().startsWith("SCRIPT_") ?
-                                    error.getMessage() : "SCRIPT_REQUEST_DENIED";
+                    String reason = ScriptRequestGuard.httpError(error);
                     UUID requestId = decoded == null ?
                                      UUID.randomUUID() : decoded.getRequestId();
                     sendDenied(context, request, requestId, reason);
@@ -167,20 +159,6 @@ public final class PolicyHttpGremlinEndpointHandler extends HttpGremlinRequestHa
         @Override
         public ResponseMessage deserializeResponse(ByteBuf response) {
             throw new UnsupportedOperationException();
-        }
-    }
-
-    private static void rejectTimeoutOverride(RequestMessage decoded,
-                                              RequestMessage checked) {
-        Object timeout = decoded.getArgs().get(Tokens.ARGS_EVAL_TIMEOUT);
-        if (timeout == null) {
-            return;
-        }
-        Object limited = checked.getArgs().get(Tokens.ARGS_EVAL_TIMEOUT);
-        if (!(timeout instanceof Number) || !(limited instanceof Number) ||
-            ((Number) timeout).longValue() <= 0 ||
-            ((Number) timeout).longValue() > ((Number) limited).longValue()) {
-            throw new IllegalArgumentException("SCRIPT_TIMEOUT_OVERRIDE_DENIED");
         }
     }
 

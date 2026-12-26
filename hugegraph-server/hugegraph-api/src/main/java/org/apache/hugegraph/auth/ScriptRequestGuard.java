@@ -44,7 +44,7 @@ public final class ScriptRequestGuard extends ChannelInboundHandlerAdapter {
         this(timeout, null, null);
     }
 
-    ScriptRequestGuard(long timeout, GraphManager graphs, Settings settings) {
+    public ScriptRequestGuard(long timeout, GraphManager graphs, Settings settings) {
         this.graphs = graphs;
         this.settings = settings;
         this.timeout = timeout > 0 ? Math.min(timeout, ScriptExecutionBudget.TIMEOUT_MILLIS) :
@@ -64,6 +64,36 @@ public final class ScriptRequestGuard extends ChannelInboundHandlerAdapter {
             context.writeAndFlush(ResponseMessage.build(request)
                     .code(ResponseStatusCode.REQUEST_ERROR_INVALID_REQUEST_ARGUMENTS)
                     .statusMessage(error.getMessage()).create());
+        }
+    }
+
+    /** Apply the same contract to the listener and in-process REST requests. */
+    public RequestMessage validateHttp(RequestMessage decoded) {
+        if ("session".equals(decoded.getProcessor())) {
+            throw new IllegalArgumentException("SCRIPT_HTTP_SESSION_UNSUPPORTED");
+        }
+        RequestMessage checked = this.validate(decoded);
+        rejectTimeoutOverride(decoded, checked);
+        return checked;
+    }
+
+    public static String httpError(Exception error) {
+        String message = error.getMessage();
+        return error instanceof IllegalArgumentException && message != null &&
+               message.startsWith("SCRIPT_") ? message : "SCRIPT_REQUEST_DENIED";
+    }
+
+    private static void rejectTimeoutOverride(RequestMessage decoded,
+                                              RequestMessage checked) {
+        Object timeout = decoded.getArgs().get(Tokens.ARGS_EVAL_TIMEOUT);
+        if (timeout == null) {
+            return;
+        }
+        Object limited = checked.getArgs().get(Tokens.ARGS_EVAL_TIMEOUT);
+        if (!(timeout instanceof Number) || !(limited instanceof Number) ||
+            ((Number) timeout).longValue() <= 0 ||
+            ((Number) timeout).longValue() > ((Number) limited).longValue()) {
+            throw new IllegalArgumentException("SCRIPT_TIMEOUT_OVERRIDE_DENIED");
         }
     }
 

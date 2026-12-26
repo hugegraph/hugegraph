@@ -30,8 +30,14 @@ import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.hugegraph.api.gremlin.EmbeddedGremlinRestExecutor;
+import org.apache.hugegraph.api.gremlin.GremlinRestExecutor;
+import org.apache.hugegraph.api.gremlin.GremlinRestExecutorFactory;
 import org.apache.hugegraph.auth.ContextGremlinServer;
 import org.apache.hugegraph.auth.ContextGremlinServerHttpTest;
+import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.config.OptionSpace;
+import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.dist.HugeGraphServer;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.security.HugeSecurityManager;
@@ -64,6 +70,8 @@ import org.opencypher.gremlin.traversal.ProcedureContext;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.UnpooledByteBufAllocator;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.Response;
 
 /** Runs in its own JVM so deployment mode and installed manager cannot leak between tests. */
 public final class PolicyServerModeProbe {
@@ -217,6 +225,7 @@ public final class PolicyServerModeProbe {
                 HttpResponse<String> rejected = http.send(reserved, HttpResponse.BodyHandlers.ofString());
                 Assert.assertEquals(rejected.body(), 400, rejected.statusCode());
                 Assert.assertTrue(rejected.body(), rejected.body().contains("SCRIPT_BINDING_DENIED"));
+                verifyEmbeddedHttp(server, port);
                 verifySerializedHttp(http, request.uri());
             }
             HttpResponse<String> again = http.send(request, HttpResponse.BodyHandlers.ofString());
@@ -227,6 +236,31 @@ public final class PolicyServerModeProbe {
                                " manager=" + (System.getSecurityManager() == null ? "none" : "installed"));
         } finally {
             server.stop().get(20, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void verifyEmbeddedHttp(ContextGremlinServer server, int port) throws Exception {
+        OptionSpace.register("server", ServerOptions.instance());
+        HugeConfig config = new HugeConfig(Map.of("gremlinserver.url", "http://127.0.0.1:" + port));
+        try (GremlinRestExecutor rest = GremlinRestExecutorFactory.create(config, server, "")) {
+            Assert.assertTrue(rest instanceof EmbeddedGremlinRestExecutor);
+            GremlinRestExecutorFactory.initialize(rest, server);
+            MultivaluedHashMap<String, String> query = new MultivaluedHashMap<>();
+            query.putSingle("gremlin", "1+1");
+            try (Response response = rest.get(null, query, "test")) {
+                Assert.assertEquals(200, response.getStatus());
+            }
+            String reserved = JsonUtil.toJson(Map.of("gremlin", "g+1", "bindings", Map.of("g", 1)));
+            try (Response response = rest.post(null, reserved, "test")) {
+                Assert.assertEquals(400, response.getStatus());
+                Assert.assertTrue(new String((byte[]) response.getEntity(), java.nio.charset.StandardCharsets.UTF_8)
+                                  .contains("SCRIPT_BINDING_DENIED"));
+            }
+            try (Response response = rest.post(null, "{}", "test")) {
+                Assert.assertEquals(400, response.getStatus());
+                Assert.assertTrue(new String((byte[]) response.getEntity(), java.nio.charset.StandardCharsets.UTF_8)
+                                  .contains("SCRIPT_REQUEST_DENIED"));
+            }
         }
     }
 
