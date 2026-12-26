@@ -67,6 +67,36 @@ public class ScriptRequestGuardTest {
     }
 
     @Test
+    public void testCypherParametersRemainDataOnly() {
+        ScriptRequestGuard guard = new ScriptRequestGuard(1000L);
+        EmbeddedChannel channel = new EmbeddedChannel(guard);
+        try {
+            Map<String, Object> params = Map.of("g", 1, "graph", 2, "schema", 3, "class", "data", "a b", true);
+            RequestMessage query = RequestMessage.build("eval").processor("cypher")
+                    .addArg("gremlin", "RETURN $g AS value").addArg("bindings", params).create();
+            Assert.assertTrue(channel.writeInbound(query));
+            RequestMessage forwarded = channel.readInbound();
+            Assert.assertEquals(params, forwarded.getArgs().get("bindings"));
+            Assert.assertThrows(IllegalArgumentException.class, () -> guard.validateHttp(query));
+
+            Map<String, Integer> tooMany = new HashMap<>();
+            for (int i = 0; i < 257; i++) {
+                tooMany.put("p" + i, i);
+            }
+            for (Map<?, ?> invalid : List.of(Map.of(1, "value"), Map.of("g", List.of(new Object())),
+                    Map.of("graph", "x".repeat(33000)), tooMany)) {
+                RequestMessage request = RequestMessage.from(query).addArg("bindings", invalid).create();
+                Assert.assertFalse(channel.writeInbound(request));
+                ResponseMessage response = channel.readOutbound();
+                Assert.assertEquals(ResponseStatusCode.REQUEST_ERROR_INVALID_REQUEST_ARGUMENTS,
+                                    response.getStatus().getCode());
+            }
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     public void testPreservesRequestAndCapsTimeout() {
         EmbeddedChannel channel = new EmbeddedChannel(new ScriptRequestGuard(1000L));
         try {

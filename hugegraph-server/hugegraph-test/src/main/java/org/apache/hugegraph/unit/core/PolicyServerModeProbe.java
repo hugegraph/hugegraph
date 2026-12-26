@@ -286,6 +286,13 @@ public final class PolicyServerModeProbe {
     }
 
     private static void verifyCypherPolicy(Client client) throws Exception {
+        RequestMessage parameters = RequestMessage.build("eval").processor("cypher")
+                .addArg("gremlin", "RETURN $g AS value, $graph AS name, $schema AS tag")
+                .addArg("aliases", Map.of("g", "g"))
+                .addArg("bindings", Map.of("g", 1L, "graph", "sample", "schema", "label")).create();
+        Assert.assertEquals(Map.of("value", 1L, "name", "sample", "tag", "label"),
+                client.submitAsync(parameters).get(10, TimeUnit.SECONDS)
+                      .all().get(10, TimeUnit.SECONDS).get(0).getObject());
         for (String query : List.of("RETURN 'alice' =~ '^a.*' AS matched",
                                     "RETURN date('2020-01-01') AS day")) {
             RequestMessage request = RequestMessage.build("eval").processor("cypher")

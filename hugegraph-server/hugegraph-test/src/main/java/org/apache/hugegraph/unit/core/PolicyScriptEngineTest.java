@@ -59,15 +59,27 @@ import org.apache.tinkerpop.gremlin.structure.util.empty.EmptyGraph;
 import org.apache.tinkerpop.gremlin.structure.util.CloseableIterator;
 import org.apache.tinkerpop.gremlin.util.function.Lambda;
 import org.junit.Assert;
+import org.junit.BeforeClass;
 import org.mockito.Mockito;
 import org.junit.Test;
 
 public class PolicyScriptEngineTest {
 
+    @BeforeClass
+    public static void warmUpCompiler() throws ScriptException {
+        // Match server startup before measuring a client compilation in a standalone test JVM.
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY)) {
+            engine.warmUp();
+        }
+    }
+
     @Test
     public void testStartupProbeRequiresPolicyRejection() throws Exception {
         for (ScriptExecutionProfile profile : ScriptExecutionProfile.values()) {
             try (PolicyScriptEngine engine = new PolicyScriptEngine(profile)) {
+                engine.warmUp();
+                Assert.assertEquals(1L, engine.compilationCount());
+                Assert.assertFalse(engine.getBindings(ScriptContext.ENGINE_SCOPE).containsKey("probe"));
                 PolicyScriptEngines.verifyRejection(engine);
             }
         }

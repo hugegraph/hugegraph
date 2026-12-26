@@ -22,7 +22,6 @@ import java.util.Map;
 
 import javax.script.Compilable;
 import javax.script.ScriptException;
-import javax.script.SimpleBindings;
 
 public final class PolicyScriptEngines {
 
@@ -67,7 +66,7 @@ public final class PolicyScriptEngines {
                 }
                 PolicyScriptEngine engine = new PolicyScriptEngine(profile);
                 initialized.put(profile, engine);
-                engine.eval("probe + 1", new SimpleBindings(Map.of("probe", 1)));
+                engine.warmUp();
             }
             ENGINES.putAll(initialized);
         } catch (ScriptException | RuntimeException | Error failure) {

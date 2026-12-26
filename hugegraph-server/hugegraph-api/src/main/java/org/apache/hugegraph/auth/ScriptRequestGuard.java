@@ -72,7 +72,8 @@ public final class ScriptRequestGuard extends ChannelInboundHandlerAdapter {
         if ("session".equals(decoded.getProcessor())) {
             throw new IllegalArgumentException("SCRIPT_HTTP_SESSION_UNSUPPORTED");
         }
-        RequestMessage checked = this.validate(decoded);
+        // The HTTP endpoint evaluates Gremlin directly, without OpProcessor routing.
+        RequestMessage checked = this.validate(decoded, false);
         rejectTimeoutOverride(decoded, checked);
         return checked;
     }
@@ -98,6 +99,10 @@ public final class ScriptRequestGuard extends ChannelInboundHandlerAdapter {
     }
 
     RequestMessage validate(RequestMessage request) {
+        return this.validate(request, "cypher".equals(request.getProcessor()));
+    }
+
+    private RequestMessage validate(RequestMessage request, boolean cypher) {
         boolean session = "session".equals(request.getProcessor());
         if (!request.getProcessor().isEmpty() && !"traversal".equals(request.getProcessor()) &&
             !"cypher".equals(request.getProcessor()) && !session) {
@@ -130,7 +135,11 @@ public final class ScriptRequestGuard extends ChannelInboundHandlerAdapter {
             if (!(data instanceof Map)) {
                 throw new IllegalArgumentException("SCRIPT_BINDING_DENIED");
             }
-            ScriptBindings.validateClient((Map<?, ?>) data);
+            if (cypher) {
+                ScriptBindings.validateCypherParameters((Map<?, ?>) data);
+            } else {
+                ScriptBindings.validateClient((Map<?, ?>) data);
+            }
         }
         Object script = request.getArgs().get(Tokens.ARGS_GREMLIN);
         if (session && ((Tokens.OPS_EVAL.equals(request.getOp()) && !(script instanceof String)) ||

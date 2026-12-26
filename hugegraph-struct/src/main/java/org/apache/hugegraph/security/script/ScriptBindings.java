@@ -43,6 +43,7 @@ import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSo
 public final class ScriptBindings {
 
     public static final int MAX_SOURCE_BYTES = 65536;
+    private static final int MAX_BINDINGS = 256;
     private static final Set<String> HOST_BINDINGS = Set.of("g", "graph", "schema", "job", "gremlinJob");
     private static final Set<String> HOST_GRAPHS = Set.of("org.apache.hugegraph.StandardHugeGraph",
                                                        "org.apache.hugegraph.auth.HugeGraphAuthProxy");
@@ -80,6 +81,21 @@ public final class ScriptBindings {
         process(input, false, ScriptExecutionProfile.QUERY, false);
     }
 
+    /** Cypher parameters are data for the translator, never Groovy variables. */
+    public static void validateCypherParameters(Map<?, ?> input) {
+        if (input.size() > MAX_BINDINGS) {
+            throw denied("too many bindings");
+        }
+        Budget budget = new Budget(false, false);
+        for (Map.Entry<?, ?> entry : input.entrySet()) {
+            if (!(entry.getKey() instanceof String name)) {
+                throw denied("invalid binding name");
+            }
+            budget.copy(name, 0);
+            budget.copy(entry.getValue(), 0);
+        }
+    }
+
     private static void validateClientNames(Map<?, ?> input) {
         for (Object name : input.keySet()) {
             if (!(name instanceof String)) {
@@ -109,7 +125,7 @@ public final class ScriptBindings {
 
     private static Bindings process(Map<?, ?> input, boolean trustedObjects,
                                     ScriptExecutionProfile profile, boolean materialize) {
-        if (!trustedObjects && input.size() > 256) {
+        if (!trustedObjects && input.size() > MAX_BINDINGS) {
             throw denied("too many bindings");
         }
         Budget budget = new Budget(false, materialize);
@@ -125,7 +141,7 @@ public final class ScriptBindings {
                 name != null && !isIdentifier(name)) {
                 continue;
             }
-            if (++count > 256) {
+            if (++count > MAX_BINDINGS) {
                 throw denied("too many bindings");
             }
             validateName(name);

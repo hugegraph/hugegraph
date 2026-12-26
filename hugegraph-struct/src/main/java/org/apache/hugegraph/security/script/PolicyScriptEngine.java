@@ -69,6 +69,8 @@ import groovy.transform.CompileStatic;
 public final class PolicyScriptEngine extends AbstractScriptEngine
         implements GremlinScriptEngine, Compilable, AutoCloseable {
 
+    private static final long COMPILE_SECONDS = 5L;
+    private static final long STARTUP_COMPILE_SECONDS = 30L;
     private static final ThreadPoolExecutor COMPILERS = new ThreadPoolExecutor(
             2, 2, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32), runnable -> {
                 Thread thread = new Thread(runnable, "hugegraph-policy-compile");
@@ -396,7 +398,27 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
         }
     }
 
+    /** Only this fixed probe gets extra time for cold Groovy class loading. */
+    public void warmUp() throws ScriptException {
+        boolean store = this.profile == ScriptExecutionProfile.STORE_FILTER;
+        String source = store ? "true" : "probe + 1";
+        Bindings bindings = new SimpleBindings();
+        if (!store) {
+            bindings.put("probe", 1);
+        }
+        CompiledUnit probe = this.prepare(source, bindings, STARTUP_COMPILE_SECONDS);
+        Object result = this.evaluate(source, this.getScriptContext(bindings), probe, null, false);
+        Object expected = store ? Boolean.TRUE : Integer.valueOf(2);
+        if (!expected.equals(result)) {
+            throw new IllegalStateException("Script policy startup check failed");
+        }
+    }
+
     private CompiledUnit prepare(String source, Bindings bindings) throws ScriptException {
+        return this.prepare(source, bindings, COMPILE_SECONDS);
+    }
+
+    private CompiledUnit prepare(String source, Bindings bindings, long timeoutSeconds) throws ScriptException {
         if (this.closed) {
             throw new ScriptException("SCRIPT_ENGINE_CLOSED");
         }
@@ -434,7 +456,7 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
             throw new ScriptException("SCRIPT_COMPILE_OVERLOADED");
         }
         try {
-            return future.get(5, TimeUnit.SECONDS);
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
             this.metrics.timeout();
             // Keep a running compilation cached and occupying its worker slot.
