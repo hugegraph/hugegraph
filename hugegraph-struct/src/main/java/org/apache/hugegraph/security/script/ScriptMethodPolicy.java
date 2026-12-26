@@ -131,7 +131,7 @@ public final class ScriptMethodPolicy {
             this.allow(type, "add", "put", "putAll", "remove", "set", "clear");
         }
         this.allow("java.util.Iterator", "hasNext", "next");
-        this.allow(ScriptDataOperations.class.getName(), "plus", "minus", "multiply", "div", "mod",
+        this.allow(ScriptDataOperations.class.getName(), "plus", "plusWithTypes", "minus", "multiply", "div", "mod",
                    "power", "integerPower", "compareTo", "equal", "propertyMap", "collect", "getAt", "getAtSafe",
                    "project",
                    "elementProperties",

@@ -203,6 +203,8 @@ public class ScriptCompatibilityRegressionTest {
                         "def f(Object rhs) { List<Object> a=[1]; a+rhs }; f([2,3]) == [1,[2,3]]",
                         "def f(Object rhs) { List<Object> a=[1]; a.plus(rhs) }; f([2,3]) == [1,[2,3]]",
                         "def f(Object rhs) { Object[] a=[1]; a+rhs }; f([2,3]) == ([1,[2,3]] as Object[])",
+                        "def f(Object rhs) { Object[] a=[1]; a.plus(rhs) }; f([2,3]) == ([1,[2,3]] as Object[])",
+                        "Object[] a=[1]; a + [2,3] == ([1,2,3] as Object[])",
                         "def f(Collection<Object> a, Object b) { a += b; a }; f([1],[2,3]) == [1,[2,3]]",
                         "def f(Collection<Object> a, List<Object> b) { a += b; a }; f([1],[2,3]) == [1,2,3]",
                         "def f(Object b) { Object[] a=[1]; a += b; a }; f([2,3]) == ([1,[2,3]] as Object[])",
@@ -313,7 +315,7 @@ public class ScriptCompatibilityRegressionTest {
                 };
         Iterable<String> items = () -> cursor;
         IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class, () ->
-                ScriptDataOperations.plus(List.of("x"), items, List.class, Iterable.class));
+                ScriptDataOperations.plusWithTypes(List.of("x"), items, List.class, Iterable.class));
         Assert.assertEquals("SCRIPT_DATA_ALLOCATION_LIMIT", error.getMessage());
         Assert.assertEquals(1, closed.get());
         Assert.assertEquals(1, error.getSuppressed().length);

@@ -134,8 +134,9 @@ public final class ScriptTypeCheckingExtension extends TypeCheckingExtension {
                             receiver = call.getObjectExpression();
                             operand = ((TupleExpression) call.getArguments()).getExpression(0);
                         }
+                        // Keep the type hints out of Groovy's varargs resolution for plus(T[], Object[]).
                         bridge = new StaticMethodCallExpression(ClassHelper.make(ScriptDataOperations.class),
-                                addition ? "plus" : "integerPower",
+                                addition ? "plusWithTypes" : "integerPower",
                                 addition ? new ArgumentListExpression(List.of(
                                         receiver, operand,
                                         new ClassExpression(result), new ClassExpression(argument))) :

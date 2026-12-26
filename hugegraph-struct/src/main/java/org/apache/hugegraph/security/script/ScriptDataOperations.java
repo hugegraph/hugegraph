@@ -390,7 +390,7 @@ public final class ScriptDataOperations {
         }
 
         public Object plus(Object right, Class<?> result, Class<?> argument) {
-            return ScriptDataOperations.plus(this.value, right, result, argument);
+            return ScriptDataOperations.plusWithTypes(this.value, right, result, argument);
         }
 
         @SuppressWarnings({"rawtypes", "unchecked"})
@@ -629,26 +629,26 @@ public final class ScriptDataOperations {
     }
 
     public static GString plus(GString left, GString right) {
-        return (GString) plus(left, right, GString.class, GString.class);
+        return (GString) plusWithTypes(left, right, GString.class, GString.class);
     }
 
     public static GString plus(GString left, String right) {
-        return (GString) plus(left, right, GString.class, String.class);
+        return (GString) plusWithTypes(left, right, GString.class, String.class);
     }
 
     @SuppressWarnings("unchecked")
     public static <T> T[] plus(T[] left, Object right) {
-        return (T[]) plus(left, right, left.getClass(), Object.class);
+        return (T[]) plusWithTypes(left, right, left.getClass(), Object.class);
     }
 
     @SuppressWarnings("unchecked")
     public static <T> T[] plus(T[] left, Object[] right) {
-        return (T[]) plus(left, right, left.getClass(), Object[].class);
+        return (T[]) plusWithTypes(left, right, left.getClass(), Object[].class);
     }
 
     @SuppressWarnings("unchecked")
     public static <T> T[] plus(T[] left, Iterable<?> right) {
-        return (T[]) plus(left, right, left.getClass(), Iterable.class);
+        return (T[]) plusWithTypes(left, right, left.getClass(), Iterable.class);
     }
 
     @SuppressWarnings("unchecked")
@@ -714,7 +714,7 @@ public final class ScriptDataOperations {
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
-    public static Object plus(Object left, Object right, Class<?> result, Class<?> argument) {
+    public static Object plusWithTypes(Object left, Object right, Class<?> result, Class<?> argument) {
         // Preserve the overload selected by Groovy, including Object-valued single items and null text receivers.
         if (result == String.class) {
             return concatenate(concatenatedText(left), concatenatedText(right));
