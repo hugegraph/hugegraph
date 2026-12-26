@@ -100,6 +100,8 @@ for filename in ("server-tests.yml", "pd-store-ci.yml"):
             assert actual == expected, (filename, ref, head, base, backend, actual)
     steps = source.split("\n      - name: ")
     for step in steps:
+        if step.startswith("Run core test") and "run-core-test.sh" in step:
+            assert "SCRIPT_SECURITY_MODE: ${{ matrix.SCRIPT_SECURITY_MODE }}" in step
         if step.startswith("Run TinkerPop "):
             assert "JAVA_TOOL_OPTIONS: -Dhugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}" in step
 print("PASS: TP gates include scheduled and validation runs and exclude ordinary upgrades")

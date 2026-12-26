@@ -203,6 +203,8 @@ jobs:
           bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
 
       - name: Run core test
+        env:
+          SCRIPT_SECURITY_MODE: ${{ matrix.SCRIPT_SECURITY_MODE }}
         run: |
           set -o pipefail
           RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")

@@ -54,7 +54,7 @@ public final class ScriptMethodPolicy {
             "values", "valueMap", "elementMap", "properties", "id", "label", "key", "value",
             "count", "sum", "min", "max", "mean", "fold", "unfold", "dedup", "order", "by",
             "limit", "range", "skip", "tail", "sample", "coin", "simplePath", "cyclicPath",
-            "path", "select", "project", "as", "where", "match", "optional", "coalesce",
+            "path", "tree", "select", "project", "as", "where", "match", "optional", "coalesce",
             "choose", "branch", "option", "union", "local", "repeat", "until", "emit",
             "times", "loops", "group", "groupCount", "aggregate", "store", "cap", "sack",
             "barrier", "identity", "inject", "property", "drop", "from", "to", "sideEffect",

@@ -19,4 +19,9 @@ set -ev
 
 BACKEND=$1
 
-mvn test -pl hugegraph-server/hugegraph-test -am -P core-test,$BACKEND
+# Scope the mode to Surefire. Independent cold-start JVMs exercise the deployment default.
+options=()
+if [[ -n "${SCRIPT_SECURITY_MODE:-}" ]]; then
+    options+=("-Dhugegraph.script.security.mode=$SCRIPT_SECURITY_MODE")
+fi
+mvn test -pl hugegraph-server/hugegraph-test -am -P "core-test,$BACKEND" "${options[@]}"

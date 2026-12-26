@@ -36,6 +36,14 @@ requests retain their transaction handling and supported data values. Unsupporte
 constructs fail with a script policy error. The policy mode has not been qualified as a
 replacement for every deployment security control.
 
+## Migrating scheduled queries
+
+Use traversal steps such as `g.addV()` and `addE()` for graph writes.
+Let the job commit on success and roll back on failure. Move thread controls
+and arbitrary Java calls out of scripts. Use `gremlinJob.updateProgress()` to
+report progress. The query policy supports `path()` and `tree()` results,
+including trees with vertex and edge keys. Store filters cannot run traversals.
+
 ## Protocol and extension boundaries
 
 In `policy` mode, Server accepts the existing GraphBinary V1, untyped GraphSON
@@ -283,6 +291,7 @@ The weekly workflow selects Memory, RocksDB and HStore for the full TinkerPop
 Structure and Process suites in both modes. On `release-`, `test-` and
 `tinkerpop-` validation branches, the same suites run in the backend jobs
 selected by CI preflight. HStore remains subject to its job-selection input.
+The Server core tests use the selected matrix mode for scheduled Gremlin jobs.
 The HStore matrix applies the selected mode to both the Store service and the
 TinkerPop test JVM.
 
