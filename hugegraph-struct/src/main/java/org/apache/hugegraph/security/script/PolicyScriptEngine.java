@@ -43,6 +43,7 @@ import javax.script.ScriptEngine;
 import javax.script.ScriptException;
 import javax.script.SimpleBindings;
 
+import org.apache.hugegraph.util.Log;
 import org.apache.tinkerpop.gremlin.groovy.jsr223.GremlinGroovyScriptEngineFactory;
 import org.apache.tinkerpop.gremlin.jsr223.GremlinScriptChecker;
 import org.apache.tinkerpop.gremlin.jsr223.GremlinScriptEngine;
@@ -56,6 +57,7 @@ import org.apache.tinkerpop.gremlin.structure.util.CloseableIterator;
 import org.codehaus.groovy.control.CompilerConfiguration;
 import org.codehaus.groovy.control.customizers.ASTTransformationCustomizer;
 import org.codehaus.groovy.control.customizers.ImportCustomizer;
+import org.slf4j.Logger;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -69,8 +71,10 @@ import groovy.transform.CompileStatic;
 public final class PolicyScriptEngine extends AbstractScriptEngine
         implements GremlinScriptEngine, Compilable, AutoCloseable {
 
+    private static final Logger LOG = Log.logger(PolicyScriptEngine.class);
+
     private static final long COMPILE_SECONDS = 5L;
-    private static final long STARTUP_COMPILE_SECONDS = 30L;
+    private static final long STARTUP_COMPILE_SECONDS = 120L;
     private static final ThreadPoolExecutor COMPILERS = new ThreadPoolExecutor(
             2, 2, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32), runnable -> {
                 Thread thread = new Thread(runnable, "hugegraph-policy-compile");
@@ -400,6 +404,19 @@ public final class PolicyScriptEngine extends AbstractScriptEngine
 
     /** Only this fixed probe gets extra time for cold Groovy class loading. */
     public void warmUp() throws ScriptException {
+        long started = System.nanoTime();
+        boolean passed = false;
+        try {
+            this.runStartupProbe();
+            passed = true;
+        } finally {
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            LOG.info("Script policy warm-up {} for {} in {} ms (compile limit {} s)",
+                     passed ? "passed" : "failed", this.profile, elapsed, STARTUP_COMPILE_SECONDS);
+        }
+    }
+
+    private void runStartupProbe() throws ScriptException {
         boolean store = this.profile == ScriptExecutionProfile.STORE_FILTER;
         String source = store ? "true" : "probe + 1";
         Bindings bindings = new SimpleBindings();

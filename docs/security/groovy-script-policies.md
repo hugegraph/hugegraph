@@ -20,11 +20,13 @@ Server and Store process and restart it. Keep the Server security check enabled
 in legacy mode. This removes the new script restrictions. Limit access until
 the scripts have been migrated, then remove the override and restart.
 
-In `policy` mode, Server and Store allow up to 30 seconds to compile the fixed
-startup probe while Groovy loads its classes. Client scripts and the negative
-probe retain the five-second compilation limit. The negative probe must
-be rejected by the policy at compile time. A successful compilation, a timeout,
-an overloaded compiler or an unrelated compilation error fails initialization.
+In `policy` mode, Server and Store allow up to 120 seconds to compile the
+fixed startup probe while Groovy loads its classes. The startup log records
+the profile, outcome, elapsed time in milliseconds and compilation limit.
+Client scripts and the negative probe retain the five-second compilation
+limit. The policy must reject the negative probe at compile time. A successful
+compilation, a timeout, an overloaded compiler or an unrelated compilation
+error fails initialization.
 
 The policies cover three execution profiles:
 
