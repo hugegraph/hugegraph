@@ -216,9 +216,13 @@ public final class GraphIdUpgrade implements AutoCloseable {
             byte[] key = MetadataKeyHelper.getPartitionKey(this.owner, id);
             byte[] raw = db.db.get(key);
             partition = raw == null ? null : Metapb.Partition.parseFrom(raw);
-            require(count(db, MetadataKeyHelper.getPartitionPrefixKey()) == (partition == null ? 0 : 1),
-                    "Missing owner or another graph is registered in " + active);
-            if (partition != null) {
+            int registrations = count(db, MetadataKeyHelper.getPartitionPrefixKey());
+            if (partition == null) {
+                require(registrations == 0, "Requested owner absent, partition records: " +
+                                            registrations + " in " + active);
+            } else {
+                require(registrations == 1, "Requested owner present, partition records: " +
+                                            registrations + " in " + active);
                 require(id == partition.getId() && this.owner.equals(partition.getGraphName()) &&
                         partition.getState() == Metapb.PartitionState.PState_Normal,
                         "Unexpected partition, owner or state " + active);

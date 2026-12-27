@@ -265,7 +265,7 @@ public class GraphIdUpgradeTest {
             db.db.put(db.families.get("g+v"), LEGACY, VALUE);
         }
         failure = assertThrows(IOException.class, () -> this.run("--stage"));
-        assertTrue(failure.getMessage().contains("Missing owner"));
+        assertTrue(failure.getMessage().contains("Missing owner for a nonempty partition"));
         assertFalse(Files.exists(this.output));
     }
 
@@ -603,7 +603,9 @@ public class GraphIdUpgradeTest {
             db.db.put(MetadataKeyHelper.getPartitionKey(other, 0), system.build().toByteArray());
         }
         IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
-        assertTrue(failure.getMessage().contains("another graph"));
+        assertTrue(failure.getMessage().contains("Requested owner present, partition records: 2 in "));
+        assertFalse(failure.getMessage().contains(other));
+        assertFalse(failure.getMessage().contains(GRAPH));
         assertFalse(Files.exists(this.output));
     }
 
@@ -626,9 +628,18 @@ public class GraphIdUpgradeTest {
     }
 
     @Test
-    public void rejectMissingFileAndUnprovenOwner() throws Exception {
-        assertThrows(IOException.class, () -> GraphIdUpgrade.execute(
-                new String[]{"--stage", "DEFAULT/else/g", this.source.toString()}));
+    public void rejectUnregisteredOwner() throws Exception {
+        String requested = "DEFAULT/else/g";
+        IOException failure = assertThrows(IOException.class, () -> GraphIdUpgrade.execute(
+                new String[]{"--stage", requested, this.source.toString()}));
+        assertTrue(failure.getMessage().contains("Requested owner absent, partition records: 1 in "));
+        assertFalse(failure.getMessage().contains(requested));
+        assertFalse(failure.getMessage().contains(GRAPH));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void rejectMissingFile() throws Exception {
         Files.delete(this.snapshot.resolve("data/CURRENT"));
         assertThrows(IOException.class, () -> this.run("--stage"));
         assertFalse(Files.exists(this.output));
