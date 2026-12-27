@@ -19,6 +19,7 @@ import org.apache.hugegraph.config.HugeConfig
 import org.apache.hugegraph.config.ServerOptions
 import org.apache.hugegraph.dist.RegisterUtil
 import org.apache.hugegraph.masterelection.GlobalMasterInfo
+import org.apache.hugegraph.task.TaskTransaction
 import org.apache.hugegraph.util.ConfigUtil
 import org.apache.tinkerpop.gremlin.structure.T
 
@@ -39,7 +40,11 @@ if (restConfig) {
 }
 graph = HugeFactory.open(conf)
 
-if (initStore && !graph.storeProvider().isHstore()) {
+def hstore = graph.storeProvider().isHstore()
+if (hstore) {
+    TaskTransaction.checkStatusIndex(graph.schemaTransaction())
+}
+if (initStore && !hstore) {
     graph.initBackend()
 } else {
     // Index creation needs the task schema before Server finishes startup.

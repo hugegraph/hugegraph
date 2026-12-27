@@ -74,30 +74,78 @@ check_sample hugegraph
 
 cat > verify-init.groovy <<'GROOVY'
 import org.apache.hugegraph.HugeFactory
+import org.apache.hugegraph.backend.tx.ISchemaTransaction
+import org.apache.hugegraph.id.IdGenerator
+import org.apache.hugegraph.struct.schema.IndexLabel
+import org.apache.hugegraph.struct.schema.PropertyKey
+import org.apache.hugegraph.struct.schema.VertexLabel
+import org.apache.hugegraph.task.HugeTask
+import org.apache.hugegraph.type.HugeType
+import org.apache.hugegraph.type.define.DataType
+import org.apache.hugegraph.type.define.SchemaStatus
 
 def rest = new File(System.getenv("HUGEGRAPH_PRELOAD_CONFIG"))
 def ready = new IllegalStateException()
 def calls = []
 def graph = new Expando()
+def label, index, status
+graph.schemaTransaction = {
+    [getVertexLabel: { name -> label }, getIndexLabel: { name -> index },
+     getPropertyKey: { name -> status }, spaceGraphName: { "DEFAULT-hugegraph" }] as ISchemaTransaction
+}
 graph.initBackend = { calls << "backend" }
 graph.taskScheduler = { new Expando(init: { calls << "tasks" }) }
 graph.serverStarted = { info -> throw ready }
 HugeFactory.metaClass.'static'.open = { String path -> graph }
 
+def runSample = { boolean valid ->
+    calls.clear()
+    try {
+        new GroovyShell().evaluate(new File(args[0]))
+        assert false : "Expected the sample to stop at or before graph startup"
+    } catch (IllegalStateException e) {
+        if (valid) {
+            assert e.is(ready)
+        } else {
+            assert e.message.contains("DEFAULT-hugegraph")
+            assert e.message.contains("~task-index-by-~task_status")
+            assert calls.isEmpty()
+        }
+    }
+}
 for (def hstore : [false, true]) {
     graph.storeProvider = { new Expando(isHstore: { hstore }) }
     for (def enabled : [true, false]) {
         rest.text = "graphs=other graphs\ninit_store.enabled=$enabled\n"
-        calls.clear()
-        try {
-            new GroovyShell().evaluate(new File(args[0]))
-            assert false : "Expected the sample to start the graph"
-        } catch (IllegalStateException e) {
-            assert e.is(ready)
-        }
+        runSample(true)
         assert calls == (enabled && !hstore ? ["backend"] : ["tasks"])
     }
 }
+
+graph.storeProvider = { new Expando(isHstore: { true }) }
+label = new VertexLabel(null, IdGenerator.of(-15L), HugeTask.P.TASK)
+status = new PropertyKey(null, IdGenerator.of(-6L), HugeTask.P.STATUS)
+status.dataType(DataType.BYTE)
+label.property(status.id())
+for (def enabled : [true, false]) {
+    rest.text = "graphs=other graphs\ninit_store.enabled=$enabled\n"
+    runSample(false)
+}
+
+index = new IndexLabel(null, IdGenerator.of(-16L), "~task-index-by-~task_status")
+index.baseType(HugeType.VERTEX_LABEL)
+index.baseValue(label.id())
+index.indexField(status.id())
+runSample(false)
+
+label.indexLabel(index.id())
+runSample(true)
+assert calls == ["tasks"]
+index.status(SchemaStatus.CREATING)
+runSample(false)
+index.status(SchemaStatus.CREATED)
+index.baseValue(IdGenerator.of(-17L))
+runSample(false)
 GROOVY
 
 "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$dist/lib/*" groovy.ui.GroovyMain \
