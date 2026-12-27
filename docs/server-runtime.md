@@ -448,10 +448,13 @@ mode.
 | A visible candidate lacks a compatible index and the values pass the property-type check | The query fails with `NoIndexException`, including when other candidates are hidden or deleting. |
 | Every candidate is excluded by visibility | The query returns an empty result, including after those labels' indexes have been removed. |
 
-When query-visible candidates remain, index matching precedes the property-type
-check. If at least one index matches but a value fails that check, the query returns
-an empty result before complete coverage is checked. If no index matches, it still
-raises `NoIndexException`, even for a type-mismatched value.
+At the Core `ConditionQuery` level, index matching precedes the property-type
+check when query-visible candidates remain. If no index matches, the query raises
+`NoIndexException` even for a value of the wrong type. If at least one index
+matches and a value fails the type check, the query returns an empty result
+before checking full coverage. With pagination, the first page is empty and
+has no continuation token. REST requests may fail earlier with HTTP 400
+during input validation.
 
 Normal queries exclude hidden labels and labels in `DELETING` or `UNDELETED`
 status. Internal requests that enable `showHidden` or `showDeleting` include the
