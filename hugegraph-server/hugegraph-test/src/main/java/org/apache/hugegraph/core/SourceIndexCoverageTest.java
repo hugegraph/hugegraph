@@ -1183,6 +1183,45 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
     }
 
     @Test
+    public void testTypeMismatchPreservesOrPageOffset() {
+        Assume.assumeTrue(storeFeatures().supportsQueryByPage());
+        Set<Vertex> expected = this.prepareJointIndexes();
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("coverageA").id());
+        query.query(Condition.or(
+                Condition.eq(graph().propertyKey("coverageScore").id(), "bad"),
+                Condition.eq(graph().propertyKey("coverageScore").id(), 10)));
+        query.limit(1);
+        query.page("");
+
+        List<Vertex> actual = new ArrayList<>();
+        Iterator<Vertex> first = graph().vertices(query);
+        String token;
+        try {
+            first.forEachRemaining(actual::add);
+            token = PageInfo.pageInfo(first);
+        } finally {
+            CloseableIterator.closeIterator(first);
+        }
+        Assert.assertEquals(1, actual.size());
+        Assert.assertNotNull(token);
+        Assert.assertEquals(0, PageInfo.fromString(token).offset());
+
+        ConditionQuery resume = query.copy();
+        resume.limit(expected.size());
+        resume.page(token);
+        Iterator<Vertex> rest = graph().vertices(resume);
+        try {
+            rest.forEachRemaining(actual::add);
+            Assert.assertNull(PageInfo.pageInfo(rest));
+        } finally {
+            CloseableIterator.closeIterator(rest);
+        }
+        Assert.assertEquals(expected.size(), actual.size());
+        Assert.assertEquals(expected, new HashSet<>(actual));
+    }
+
+    @Test
     public void testPagingRequiresCoverageOnEveryRequest() {
         Assume.assumeTrue(storeFeatures().supportsQueryByPage());
         this.nameIndex("coverageA");

@@ -37,10 +37,11 @@ public class PageEntryIterator<R> extends BatchIterator<QueryBatch<R>> {
     public PageEntryIterator(QueryList<R> queries, long pageSize) {
         this.queries = queries;
         this.pageSize = pageSize;
-        this.pageInfo = PageInfo.fromString(queries.parent().pageWithoutCheck());
-        E.checkState(this.pageInfo.offset() < queries.total(),
+        String page = queries.parent().pageWithoutCheck();
+        this.pageInfo = PageInfo.fromString(page);
+        E.checkState(page.isEmpty() || this.pageInfo.offset() < queries.total(),
                      "Invalid page '%s' with an offset '%s' exceeds the size of IdHolderList",
-                     queries.parent().pageWithoutCheck(), this.pageInfo.offset());
+                     page, this.pageInfo.offset());
         this.remaining = queries.parent().limit();
     }
 
