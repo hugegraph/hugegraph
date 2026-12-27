@@ -74,8 +74,6 @@ check_sample hugegraph
 
 cat > verify-init.groovy <<'GROOVY'
 import org.apache.hugegraph.HugeFactory
-import org.apache.hugegraph.backend.store.hstore.HstoreProvider
-import org.apache.hugegraph.backend.store.memory.InMemoryDBStoreProvider
 
 def rest = new File(System.getenv("HUGEGRAPH_PRELOAD_CONFIG"))
 def ready = new IllegalStateException()
@@ -86,8 +84,8 @@ graph.taskScheduler = { new Expando(init: { calls << "tasks" }) }
 graph.serverStarted = { info -> throw ready }
 HugeFactory.metaClass.'static'.open = { String path -> graph }
 
-for (def provider : [InMemoryDBStoreProvider.instance("sample"), new HstoreProvider()]) {
-    graph.storeProvider = { provider }
+for (def hstore : [false, true]) {
+    graph.storeProvider = { new Expando(isHstore: { hstore }) }
     for (def enabled : [true, false]) {
         rest.text = "graphs=other graphs\ninit_store.enabled=$enabled\n"
         calls.clear()
@@ -97,7 +95,7 @@ for (def provider : [InMemoryDBStoreProvider.instance("sample"), new HstoreProvi
         } catch (IllegalStateException e) {
             assert e.is(ready)
         }
-        assert calls == (enabled && !provider.isHstore() ? ["backend"] : ["tasks"])
+        assert calls == (enabled && !hstore ? ["backend"] : ["tasks"])
     }
 }
 GROOVY
