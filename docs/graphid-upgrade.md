@@ -145,9 +145,17 @@ graph can silently assign data to the wrong owner.
 | --- | --- |
 | Valid GraphID mappings and no incompatible rows | No GraphID-specific data conversion |
 | A trusted 1.7 source still returns all expected application data | Validate a logical export and restore it into a **new, empty** 1.8 cluster |
-| New and old prefixes coexist, including after replay, writes or truncate | Preserve the affected cluster. Recover a matching trusted pre-upgrade source or original input first; do not union the prefixes automatically |
+| New and old prefixes coexist in the same partition, including after replay, writes or truncate | Preserve the affected cluster. Recover a matching trusted pre-upgrade source or original input first; do not union the prefixes automatically |
 | Several graphs shared the prefix | Validate each graph's ownership and complete application data against independent input/backups before exporting. Refuse an automatic reassignment when ownership is uncertain |
 | A physical key was overwritten or deleted | No mapping or prefix conversion can recover the lost value without another copy |
+
+For an untouched 1.7 source with one verified historical owner, a fully
+mapped partition may coexist with a different partition containing only
+legacy graph rows. If your package includes `bin/upgrade-graph-id.sh`, see
+`docs/graphid-offline-upgrade-design.md` for the [offline conversion
+procedure](https://github.com/apache/hugegraph/pull/3430), including the
+required replica checks, staging and rollback. A successful inspection of
+one Store does not establish eligibility for the whole cluster.
 
 An empty new prefix, or equal values at currently colliding keys, does not prove
 that combining prefixes is safe: an earlier delete or truncate can make a merge
