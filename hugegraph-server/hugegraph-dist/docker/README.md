@@ -31,7 +31,11 @@ Use Docker to quickly start a standalone HugeGraph Server with RocksDB.
 
 ## 2. Create Sample Graph on Server Startup
 
-To preload sample data on startup, set `PRELOAD=true`.
+To preload sample data on startup, set `PRELOAD=true`. The bundled sample uses the
+`graphs` directory configured in `rest-server.properties`. It loads the only
+configured graph, or `hugegraph` when several graphs are configured. If there
+is no unique target, the sample script reports an error and writes no data.
+Use a custom script to load a different graph.
 
 To customize the preload, mount your own Groovy script. Images built from this version run as UID `10001`, so the script must be readable by that user; see [Container user](../../../docker/README.md#container-user).
 
