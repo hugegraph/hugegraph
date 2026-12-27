@@ -722,6 +722,41 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
     }
 
     @Test
+    public void testBarrierFallbackAfterIndexRemoval() {
+        this.nameIndex("coverageA");
+        this.nameIndex("coverageB");
+        graph().schema().vertexLabel("excluded").properties("coverageName").useAutomaticId().create();
+        this.nameIndex("excluded");
+        Set<Vertex> expected = this.addVertices();
+        Set<Vertex> all = new HashSet<>(expected);
+        all.add(graph().addVertex(T.label, "excluded", "coverageName", "same"));
+        graph().addVertex(T.label, "coverageA", "coverageName", "other",
+                          "coverageScore", 30, "coverageBody", "bronze");
+        this.commitTx();
+
+        GraphTraversal<Vertex, Vertex> fallback = graph().traversal().V()
+                .has("coverageName", "same").barrier().hasLabel(P.neq("excluded"));
+        fallback.asAdmin().applyStrategies();
+        GraphTraversal<Vertex, Vertex> clone = fallback.asAdmin().clone();
+        try (IndexCursorTracker tracker = new IndexCursorTracker(null)) {
+            Assert.assertEquals(all, graph().traversal().V().has("coverageName", "same").toSet());
+            tracker.assertCounts(3, 1);
+        }
+
+        graph().schema().indexLabel("coverageBByName").remove();
+        try (IndexCursorTracker tracker = new IndexCursorTracker(null)) {
+            Assert.assertThrows(NoIndexException.class, () ->
+                    graph().traversal().V().has("coverageName", "same").toList());
+            for (GraphTraversal<Vertex, Vertex> query : ImmutableList.of(fallback, clone)) {
+                List<Vertex> actual = query.toList();
+                Assert.assertEquals(expected.size(), actual.size());
+                Assert.assertEquals(expected, new HashSet<>(actual));
+            }
+            tracker.assertCounts(0, 0);
+        }
+    }
+
+    @Test
     public void testRangeRequiresCompatibleCoverage() {
         SchemaManager schema = graph().schema();
         schema.indexLabel("coverageAByScore").onV("coverageA").by("coverageScore").range().create();
