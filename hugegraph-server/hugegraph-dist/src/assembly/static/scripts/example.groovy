@@ -25,9 +25,12 @@ import org.apache.tinkerpop.gremlin.structure.T
 RegisterUtil.registerBackends()
 
 def conf = "conf/graphs/hugegraph.properties"
+def initStore = true
 def restConfig = System.getenv("HUGEGRAPH_PRELOAD_CONFIG")
 if (restConfig) {
     def server = new HugeConfig(restConfig)
+    def option = ServerOptions.INIT_STORE_ENABLED
+    initStore = server.getBoolean(option.name(), option.defaultValue())
     def paths = ConfigUtil.scanGraphsDir(server.get(ServerOptions.GRAPHS))
     conf = paths.size() == 1 ? paths.values().first() : paths.get("hugegraph")
     if (!conf) {
@@ -36,7 +39,12 @@ if (restConfig) {
 }
 graph = HugeFactory.open(conf)
 
-graph.initBackend()
+if (initStore && !graph.storeProvider().isHstore()) {
+    graph.initBackend()
+} else {
+    // Index creation needs the task schema before Server finishes startup.
+    graph.taskScheduler().init()
+}
 graph.serverStarted(GlobalMasterInfo.master("server-tinkerpop"))
 schema = graph.schema()
 

@@ -16,10 +16,12 @@
 # limitations under the License.
 
 set -euo pipefail
+unset CDPATH
 
 dist=$(cd "${1:?Expected a Server distribution directory}" && pwd -P)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+work=$(cd "$work" && pwd -P)
+trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir -p "other graphs" conf/graphs
 printf 'graphs=other graphs\n' > rest-server.properties
@@ -69,3 +71,36 @@ grep -Fq "Sample data requires one configured graph" ambiguous.log
 mv conf/graphs/hugegraph.properties unused.properties
 graph_config "other graphs" hugegraph
 check_sample hugegraph
+
+cat > verify-init.groovy <<'GROOVY'
+import org.apache.hugegraph.HugeFactory
+import org.apache.hugegraph.backend.store.hstore.HstoreProvider
+import org.apache.hugegraph.backend.store.memory.InMemoryDBStoreProvider
+
+def rest = new File(System.getenv("HUGEGRAPH_PRELOAD_CONFIG"))
+def ready = new IllegalStateException()
+def calls = []
+def graph = new Expando()
+graph.initBackend = { calls << "backend" }
+graph.taskScheduler = { new Expando(init: { calls << "tasks" }) }
+graph.serverStarted = { info -> throw ready }
+HugeFactory.metaClass.'static'.open = { String path -> graph }
+
+for (def provider : [InMemoryDBStoreProvider.instance("sample"), new HstoreProvider()]) {
+    graph.storeProvider = { provider }
+    for (def enabled : [true, false]) {
+        rest.text = "graphs=other graphs\ninit_store.enabled=$enabled\n"
+        calls.clear()
+        try {
+            new GroovyShell().evaluate(new File(args[0]))
+            assert false : "Expected the sample to start the graph"
+        } catch (IllegalStateException e) {
+            assert e.is(ready)
+        }
+        assert calls == (enabled && !provider.isHstore() ? ["backend"] : ["tasks"])
+    }
+}
+GROOVY
+
+"${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$dist/lib/*" groovy.ui.GroovyMain \
+    verify-init.groovy "$dist/scripts/example.groovy"
