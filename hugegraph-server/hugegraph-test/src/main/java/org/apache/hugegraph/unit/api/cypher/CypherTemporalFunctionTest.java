@@ -185,6 +185,20 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testFoldPreservesBothSidesOfDateRange() throws Exception {
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("end", "2025-01-01");
+        Map.Entry<String, Map<String, Object>> folded = translate(
+                "MATCH (n) WHERE n.age > 18 AND n.start >= date('2024-01-01') " +
+                "AND n.end < date($end) AND n.name = 'marko' RETURN n", parameters);
+
+        Assert.assertTrue(folded.getKey(), folded.getKey().contains("marko"));
+        Assert.assertTrue(folded.getKey(), folded.getKey().contains("18"));
+        Assert.assertTrue(folded.getValue().containsValue(expectedDate("yyyy-MM-dd", "2024-01-01")));
+        Assert.assertTrue(folded.getValue().containsValue(expectedDate("yyyy-MM-dd", "2025-01-01")));
+    }
+
+    @Test
     public void testQueryWithoutTemporalFunctionsKeepsParameters() {
         Map<String, Object> parameters = new HashMap<>();
         parameters.put("name", "marko");
