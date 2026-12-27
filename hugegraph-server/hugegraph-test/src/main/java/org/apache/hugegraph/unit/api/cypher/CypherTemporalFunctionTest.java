@@ -166,6 +166,30 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testLeapDayEndTruncatesToMilliseconds() {
+        Map.Entry<String, Map<String, Object>> folded = translate(
+                "RETURN localdatetime('2020-02-29T23:59:59.999999999')", Collections.emptyMap());
+
+        Assert.assertEquals(expectedDate(2020, 2, 29, 23, 59, 59, 999),
+                            syntheticBinding(folded.getValue(), "  cypher.fold.localdatetime."));
+    }
+
+    @Test
+    public void testInvalidUpperBoundAfterFoldedLeapDay() throws Exception {
+        String query = "MATCH (n) WHERE n.d >= date('2024-02-29') " +
+                       "AND n.d < datetime('2024-02-29T24:00:00') RETURN n";
+        Map<String, Object> empty = Collections.emptyMap();
+        CypherAst ast = CypherAst.parse(query, empty);
+        Map<String, Object> folded = CypherTemporalFunctions.fold(ast, empty);
+
+        Assert.assertEquals(1, folded.size());
+        Assert.assertEquals(expectedDate("yyyy-MM-dd", "2024-02-29"),
+                            syntheticBinding(folded, "  cypher.fold.date."));
+        Exception failure = Assert.assertThrows(Exception.class, () -> translate(query, empty));
+        Assert.assertTrue(failure.getMessage(), failure.getMessage().contains("Unknown function 'datetime'"));
+    }
+
+    @Test
     public void testUnfoldableDateStaysUnknownFunction() {
         for (String query : new String[]{"MATCH (n) RETURN date(n.x)",
                                          "RETURN date('tomorrow')",
