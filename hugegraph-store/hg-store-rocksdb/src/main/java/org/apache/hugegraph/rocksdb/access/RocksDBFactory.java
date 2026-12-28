@@ -81,39 +81,40 @@ public final class RocksDBFactory {
                 log.error("got error, ", e);
             }
 
-            try {
-                Iterator<DBSessionWatcher> itr = destroyGraphDBs.listIterator();
-                while (itr.hasNext()) {
-                    DBSessionWatcher watcher = itr.next();
-                    if (0 == watcher.dbSession.getRefCount()) {
-                        try {
-                            watcher.dbSession.shutdown();
-                            FileUtils.deleteDirectory(new File(watcher.dbSession.getDbPath()));
-                            rocksdbChangedListeners.forEach(listener -> {
-                                listener.onDBDeleted(watcher.dbSession.getGraphName(),
-                                                     watcher.dbSession.getDbPath());
-                            });
-                            log.info("removed db {} and delete files",
-                                     watcher.dbSession.getDbPath());
-                        } catch (Exception e) {
-                            log.error("DestroyGraphDB exception {}", e);
-                        }
-                        destroyGraphDBs.remove(watcher);
-                    } else if (watcher.timestamp < (System.currentTimeMillis() - 1800 * 1000)) {
-                        log.warn("DB {}  has not been deleted refCount is {}, time is {} seconds",
-                                 watcher.dbSession.getDbPath(),
-                                 watcher.dbSession.getRefCount(),
-                                 (System.currentTimeMillis() - watcher.timestamp) / 1000);
-                    } else {
-                        // Force delete after timeout (30min)
-                        watcher.dbSession.forceResetRefCount();
-                    }
-                }
-
-            } catch (Exception e) {
-                log.error("RocksDBFactory scheduledExecutor exception {}", e);
-            }
+            reapDestroyedDatabases();
         }, 60, 60, TimeUnit.SECONDS);
+    }
+
+    private void reapDestroyedDatabases() {
+        try {
+            Iterator<DBSessionWatcher> itr = destroyGraphDBs.listIterator();
+            while (itr.hasNext()) {
+                DBSessionWatcher watcher = itr.next();
+                if (0 == watcher.dbSession.getRefCount()) {
+                    try {
+                        watcher.dbSession.shutdown();
+                        FileUtils.deleteDirectory(new File(watcher.dbSession.getDbPath()));
+                        rocksdbChangedListeners.forEach(listener -> {
+                            listener.onDBDeleted(watcher.dbSession.getGraphName(),
+                                                 watcher.dbSession.getDbPath());
+                        });
+                        log.info("removed db {} and delete files",
+                                 watcher.dbSession.getDbPath());
+                    } catch (Exception e) {
+                        log.error("DestroyGraphDB exception {}", e);
+                    }
+                    destroyGraphDBs.remove(watcher);
+                } else if (watcher.timestamp < (System.currentTimeMillis() - 1800 * 1000)) {
+                    log.warn("DB {}  has not been deleted refCount is {}, time is {} seconds",
+                             watcher.dbSession.getDbPath(),
+                             watcher.dbSession.getRefCount(),
+                             (System.currentTimeMillis() - watcher.timestamp) / 1000);
+                }
+            }
+
+        } catch (Exception e) {
+            log.error("RocksDBFactory scheduledExecutor exception {}", e);
+        }
     }
 
     public static RocksDBFactory getInstance() {
