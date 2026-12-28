@@ -75,6 +75,7 @@ check_sample hugegraph
 cat > verify-init.groovy <<'GROOVY'
 import org.apache.hugegraph.HugeFactory
 import org.apache.hugegraph.backend.tx.ISchemaTransaction
+import org.apache.hugegraph.event.EventHub
 import org.apache.hugegraph.id.IdGenerator
 import org.apache.hugegraph.struct.schema.IndexLabel
 import org.apache.hugegraph.struct.schema.PropertyKey
@@ -96,6 +97,7 @@ graph.schemaTransaction = {
 graph.initBackend = { calls << "backend" }
 graph.taskScheduler = { new Expando(init: { calls << "tasks" }) }
 graph.serverStarted = { info -> throw ready }
+EventHub.init(1)
 HugeFactory.metaClass.'static'.open = { String path -> graph }
 
 def runSample = { boolean valid ->
@@ -146,6 +148,7 @@ runSample(false)
 index.status(SchemaStatus.CREATED)
 index.baseValue(IdGenerator.of(-17L))
 runSample(false)
+HugeFactory.shutdown(10L)
 GROOVY
 
 "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$dist/lib/*" groovy.ui.GroovyMain \
