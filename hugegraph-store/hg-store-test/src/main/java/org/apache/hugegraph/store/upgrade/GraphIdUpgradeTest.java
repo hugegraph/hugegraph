@@ -603,7 +603,8 @@ public class GraphIdUpgradeTest {
             db.db.put(MetadataKeyHelper.getPartitionKey(other, 0), system.build().toByteArray());
         }
         IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
-        assertTrue(failure.getMessage().contains("Requested owner present, partition records: 2 in "));
+        assertTrue(failure.getMessage().contains(
+                "Requested owner registration for partition 0 is present, partition records: 2 in "));
         assertFalse(failure.getMessage().contains(other));
         assertFalse(failure.getMessage().contains(GRAPH));
         assertFalse(Files.exists(this.output));
@@ -632,10 +633,27 @@ public class GraphIdUpgradeTest {
         String requested = "DEFAULT/else/g";
         IOException failure = assertThrows(IOException.class, () -> GraphIdUpgrade.execute(
                 new String[]{"--stage", requested, this.source.toString()}));
-        assertTrue(failure.getMessage().contains("Requested owner absent, partition records: 1 in "));
+        assertTrue(failure.getMessage().contains(
+                "Requested owner registration for partition 0 is absent, partition records: 1 in "));
         assertFalse(failure.getMessage().contains(requested));
         assertFalse(failure.getMessage().contains(GRAPH));
         assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void rejectOwnerRegisteredForDifferentPartition() throws Exception {
+        Path active = this.source.resolve("db/00000");
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var db = new GraphIdRewriter.Database(active, options, false)) {
+            byte[] expected = MetadataKeyHelper.getPartitionKey(GRAPH, 0);
+            var misplaced = Metapb.Partition.parseFrom(db.db.get(expected)).toBuilder().setId(1).build();
+            db.db.delete(expected);
+            db.db.put(MetadataKeyHelper.getPartitionKey(GRAPH, 1), misplaced.toByteArray());
+        }
+        IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertFalse(Files.exists(this.output));
+        assertEquals("Requested owner registration for partition 0 is absent, partition records: 1 in " +
+                     active, failure.getMessage());
     }
 
     @Test

@@ -142,10 +142,11 @@ retry. Never use an individual verified DB or a subset of the staged roots.
 
 ### If other partition records exist
 
-`Requested owner absent` means the database has partition records but none
-for the requested owner. `Requested owner present` means additional records
-exist, possibly for a system graph. In both cases stop and verify ownership
-against the original deployment. Do not remove records to pass the check.
+The diagnostic reports whether the registration for the requested graph and
+partition ID exists and gives the total record count. A conflicting record
+can belong to another graph or name a different partition ID. In either case
+stop and verify ownership against the original deployment. Do not remove
+records to pass the check.
 
 ### If a populated partition is missing its owner
 
