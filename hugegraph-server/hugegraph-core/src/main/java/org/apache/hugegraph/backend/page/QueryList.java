@@ -310,8 +310,12 @@ public final class QueryList<R> implements AutoCloseable {
         private void updateOffsetIfNeeded(Query query) {
             Query parent = parent();
             assert parent instanceof ConditionQuery;
-            OptimizedType optimized = ((ConditionQuery) parent).optimized();
-            if (optimized == OptimizedType.INDEX_FILTER) {
+            ConditionQuery condition = (ConditionQuery) parent;
+            // Merged search results and intersections no longer carry the original index type.
+            boolean filterVertices = parent.offset() > 0L && parent.resultType().isVertex() &&
+                                     parent.aggregate() == null &&
+                                     (condition.hasShardCondition() || condition.hasSearchCondition());
+            if (condition.optimized() == OptimizedType.INDEX_FILTER || filterVertices) {
                 return;
             }
             // Others sub-query may update parent offset, so copy to this query

@@ -890,8 +890,15 @@ public class GraphTransaction extends IndexableTransaction {
     }
 
     private Iterator<HugeVertex> queryValidVerticesFromBackend(Query query) {
-        return this.queryVertexBatchesFromBackend(query)
-                   .filter(this::filterInvalidRecord).iterator();
+        QueryResults<HugeVertex> vertices = this.queryVertexBatchesFromBackend(query)
+                                                 .filter(this::filterInvalidRecord);
+        if (query instanceof ConditionQuery cq && cq.hasShardCondition() &&
+            !cq.paging() && !cq.noLimit() && cq.aggregate() == null) {
+            // Old and new SHARD keys can both match on separate pages. Keep only accepted IDs.
+            Set<Id> matched = new HashSet<>();
+            vertices = vertices.filter((context, vertex) -> matched.add(vertex.id()));
+        }
+        return vertices.iterator();
     }
 
     private <T extends HugeElement> QueryResults<T> processBatches(QueryResults<T> batches) {
