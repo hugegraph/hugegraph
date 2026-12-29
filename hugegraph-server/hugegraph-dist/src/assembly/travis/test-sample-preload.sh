@@ -32,6 +32,7 @@ graph_config() {
 
 cat > verify.groovy <<'GROOVY'
 import org.apache.hugegraph.HugeFactory
+import org.apache.hugegraph.event.EventHub
 
 def state = new Binding()
 try {
@@ -43,8 +44,11 @@ try {
     if (state.hasVariable("graph")) {
         state.graph.tx().rollback()
         state.graph.close()
-        HugeFactory.shutdown(10L)
+    } else {
+        // Graph selection registers the shutdown hook before a graph can initialize EventHub.
+        EventHub.init(1)
     }
+    HugeFactory.shutdown(10L)
 }
 GROOVY
 
