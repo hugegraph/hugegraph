@@ -193,8 +193,14 @@ public final class QueryList<R> implements AutoCloseable {
 
         @Override
         public QueryResults<R> iterator(RawWindow<R> raw) {
-            // Iterate all
-            return fetcher().apply(this.query);
+            if (raw == null) {
+                return fetcher().apply(this.query);
+            }
+            Query query = this.query.copy();
+            query.resetActualOffset();
+            query.offset(raw.offset());
+            query.limit(raw.remaining);
+            return fetcher().apply(query).filter((context, entry) -> raw.accept(entry));
         }
 
         @Override
@@ -411,18 +417,22 @@ public final class QueryList<R> implements AutoCloseable {
             return this.remaining <= 0L;
         }
 
+        private long offset() {
+            return this.parent.offset() - this.parent.actualOffset();
+        }
+
         private long nextSize(long batchSize) {
             if (this.done()) {
                 return 0L;
             }
             // An entry can group several edges, so never fetch across the offset boundary.
-            long skip = this.parent.offset() - this.parent.actualOffset();
+            long skip = this.offset();
             return Math.min(batchSize, skip > 0L ? skip : this.remaining);
         }
 
         private boolean accept(R entry) {
             long count = this.sizeOf.applyAsLong(entry);
-            if (this.parent.actualOffset() < this.parent.offset()) {
+            if (this.offset() > 0L) {
                 this.parent.goOffset(count);
                 return false;
             }

@@ -751,6 +751,27 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testRawRangeAfterPrimaryKeyLookup() {
+        this.initPersonIndex(false);
+        graph().addVertex(T.label, "person", "name", "Ann", "age", 18, "city", "Paris");
+        Vertex bob = graph().addVertex(T.label, "person", "name", "Bob", "age", 21, "city", "Rome");
+        this.commitTx();
+
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("person").id());
+        query.query(Condition.or(Condition.eq(graph().propertyKey("name").id(), "Ann"),
+                                 Condition.gte(graph().propertyKey("age").id(), 20)));
+        query.offset(1L);
+        query.limit(1L);
+
+        List<Id> ids = new ArrayList<>();
+        this.params().graphTransaction().query(query).iterator().forEachRemaining(entry ->
+                ids.add(this.params().serializer().readVertex(graph(), entry).id()));
+        Assert.assertEquals(Collections.singletonList(bob.id()), ids);
+        Assert.assertEquals(1L, query.actualOffset());
+    }
+
+    @Test
     public void testRawRangeOffsetAndLimit() {
         this.overwriteRangePrefix();
         ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
