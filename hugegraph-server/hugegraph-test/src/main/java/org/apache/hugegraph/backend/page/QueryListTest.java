@@ -31,6 +31,7 @@ import org.apache.hugegraph.backend.page.IdHolder.FixedIdHolder;
 import org.apache.hugegraph.backend.page.IdHolder.PagingIdHolder;
 import org.apache.hugegraph.query.ConditionQuery.OptimizedType;
 import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.IdQuery;
 import org.apache.hugegraph.backend.query.QueryBatch;
 import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.backend.serializer.TextBackendEntry;
@@ -300,6 +301,26 @@ public class QueryListTest {
             Assert.assertEquals((int) ((id + 1L) / 2L), idFetches[0]);
         }
         Assert.assertFalse(values.hasNext());
+    }
+
+    @Test
+    public void testRawWindowIncludesPrimaryKeyBranches() {
+        for (int offset = 0; offset < 4; offset++) {
+            ConditionQuery root = new ConditionQuery(HugeType.VERTEX);
+            root.offset(offset);
+            root.limit(1L);
+            IdHolderList holders = new IdHolderList(false);
+            holders.add(new FixedIdHolder(new ConditionQuery(HugeType.RANGE_INT_INDEX, root), ids(2L, 3L)));
+            QueryList<Id> list = new QueryList<>(root, query -> new QueryResults<>(query.ids().iterator(), query));
+            list.add(new IdQuery(root, IdGenerator.of(1L)));
+            list.add(holders, 8L);
+            list.add(new IdQuery(root, IdGenerator.of(4L)));
+
+            List<Id> result = new ArrayList<>();
+            list.fetchRaw(8, id -> 1L).iterator().forEachRemaining(result::add);
+            Assert.assertEquals(Collections.singletonList(IdGenerator.of(offset + 1L)), result);
+            Assert.assertEquals(offset, root.actualOffset());
+        }
     }
 
     @Test
