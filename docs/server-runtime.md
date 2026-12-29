@@ -539,9 +539,11 @@ remains eligible for count optimization.
 `g.E().hasLabel("rated").has("score", P.gt(5))` checks each edge's current score.
 An edge whose score changed from 8 to 1 is excluded even if its old range
 index entry is still present. The same check applies to equality queries on
-secondary indexes. For a non-paged lookup, `limit(n)` and
-`range(low, high)` count the edges that still match, including when the
-query intersects two indexes.
+secondary indexes, SHARD lookups and single-word SEARCH queries. An
+edge that no longer has the searched property is excluded. For these
+lookups without explicit paging or aggregation, `limit(n)` and
+`range(low, high)` count the edges that still match. An edge that matches
+both its old and new SHARD keys counts once.
 
 ### Read-only application checks
 

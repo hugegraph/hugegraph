@@ -144,6 +144,23 @@ public class HstoreTableTest {
     }
 
     @Test
+    public void testLimitedShardEdgeLookupKeepsOrderAcrossInternalPages() {
+        ConditionQuery edges = new ConditionQuery(HugeType.EDGE);
+        IdRangeQuery index = new IdRangeQuery(HugeType.SHARD_INDEX, edges,
+                                              IdGenerator.of("a"), IdGenerator.of("b"));
+        Assert.assertFalse(HstoreTable.shouldUseOrderedRangeScan(index));
+
+        edges.limit(10L);
+        index.limit(10L);
+        Assert.assertTrue(HstoreTable.shouldUseOrderedRangeScan(index));
+        index.page(new PageState(keyBytes(2), 0, 10).toString());
+        Assert.assertTrue(HstoreTable.shouldUseOrderedRangeScan(index));
+
+        edges.page("");
+        Assert.assertFalse(HstoreTable.shouldUseOrderedRangeScan(index));
+    }
+
+    @Test
     public void testRangeScanBudgetIncludesOneLookaheadRecord() {
         IdRangeQuery query = rangeIndexQuery();
         Assert.assertEquals(HgStoreClientConst.NO_LIMIT,

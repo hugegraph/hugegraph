@@ -40,6 +40,7 @@ import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.serializer.BytesBuffer;
+import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendTable;
 import org.apache.hugegraph.backend.Shard;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
@@ -7441,7 +7442,99 @@ public class EdgeCoreTest extends BaseCoreTest {
         Assert.assertEquals(expected, new HashSet<>(ids));
     }
 
+    @Test
+    public void testLabeledShardLimitAfterEdgeOverwrite() {
+        graph().schema().indexLabel("byWriterAndScore").onE("authored")
+               .by("contribution", "score").shard().create();
+        Set<Object> expected = this.overwriteEdgeScores();
+        List<Object> ids = graph().traversal().E().hasLabel("authored").has("contribution", "writer")
+                                  .has("score", P.gt(5)).limit(10).id().toList();
+        Assert.assertEquals(expected.size(), ids.size());
+        Assert.assertEquals(expected, new HashSet<>(ids));
+    }
+
+    @Test
+    public void testLabeledShardCountsEachEdgeOnceAcrossBatches() {
+        this.assertShardEdgeWindow(0, 31, 30);
+    }
+
+    @Test
+    public void testLabeledShardSkipAfterEdgeOverwrite() {
+        this.assertShardEdgeWindow(3, -1, 27);
+    }
+
+    @Test
+    public void testLabeledShardWithoutLimitAfterEdgeOverwrite() {
+        this.assertShardEdgeWindow(0, -1, 30);
+    }
+
+    private void assertShardEdgeWindow(int low, int high, int expected) {
+        graph().schema().indexLabel("byWriterAndScore").onE("authored")
+               .by("contribution", "score").shard().create();
+        this.overwriteEdgeScores();
+        GraphTransaction tx = this.params().graphTransaction();
+        int previous = Whitebox.getInternalState(tx, "batchSize");
+        try {
+            Whitebox.setInternalState(tx, "batchSize", 4);
+            GraphTraversal<Edge, Edge> edges = graph().traversal().E().hasLabel("authored")
+                                                       .has("contribution", "writer").has("score", P.gte(1));
+            if (low > 0 || high >= 0) {
+                edges.range(low, high);
+            }
+            List<Object> ids = edges.id().toList();
+            Assert.assertEquals(expected, ids.size());
+            Assert.assertEquals(expected, new HashSet<>(ids).size());
+        } finally {
+            Whitebox.setInternalState(tx, "batchSize", previous);
+        }
+    }
+
+    @Test
+    public void testLabeledSearchOffsetAfterEdgeOverwrite() {
+        graph().schema().indexLabel("byWriter").onE("authored").by("contribution").search().create();
+        Set<Object> expected = this.overwriteEdgeScores("score", 1, "contribution", "editor");
+        List<Object> ids = graph().traversal().E().hasLabel("authored")
+                                  .has("contribution", ConditionP.textContains("writer"))
+                                  .range(3, 13).id().toList();
+        Assert.assertEquals(7, ids.size());
+        Assert.assertEquals(7, new HashSet<>(ids).size());
+        Assert.assertTrue(expected.containsAll(ids));
+    }
+
+    @Test
+    public void testLabeledSearchAfterRemovingNullableProperty() {
+        graph().schema().indexLabel("byWriter").onE("authored").by("contribution").search().create();
+        Set<Object> expected = this.overwriteEdgeScores("score", 1);
+        List<Object> ids = graph().traversal().E().hasLabel("authored")
+                                  .has("contribution", ConditionP.textContains("writer")).id().toList();
+        Assert.assertEquals(expected.size(), ids.size());
+        Assert.assertEquals(expected, new HashSet<>(ids));
+    }
+
+    @Test
+    public void testRawEdgeIndexOffsetAndLimit() {
+        graph().schema().indexLabel("byWriter").onE("authored").by("contribution").secondary().create();
+        this.overwriteEdgeScores();
+        ConditionQuery query = new ConditionQuery(HugeType.EDGE);
+        query.eq(HugeKeys.LABEL, graph().edgeLabel("authored").id());
+        query.query(Condition.eq(graph().propertyKey("contribution").id(), "writer"));
+        query.offset(3L);
+        query.limit(4L);
+
+        Iterator<BackendEntry> entries = this.params().graphTransaction().query(query).iterator();
+        int count = 0;
+        while (entries.hasNext()) {
+            count += entries.next().columnsSize();
+        }
+        Assert.assertEquals(3L, query.actualOffset());
+        Assert.assertEquals(4, count);
+    }
+
     private Set<Object> overwriteEdgeScores() {
+        return this.overwriteEdgeScores("score", 1, "contribution", "writer");
+    }
+
+    private Set<Object> overwriteEdgeScores(Object... properties) {
         HugeGraph graph = graph();
         Vertex author = graph.addVertex(T.label, "author", "id", 1, "name", "James",
                                         "age", 62, "lived", "Canada");
@@ -7458,7 +7551,7 @@ public class EdgeCoreTest extends BaseCoreTest {
         }
         graph.tx().commit();
         for (Vertex book : changed) {
-            author.addEdge("authored", book, "score", 1, "contribution", "writer");
+            author.addEdge("authored", book, properties);
         }
         graph.tx().commit();
         return kept;

@@ -474,9 +474,19 @@ public class GraphIndexTransaction extends AbstractTransaction {
     private IdHolderList doSearchIndex(ConditionQuery query,
                                        MatchedIndex index) {
         query = this.constructSearchQuery(query, index);
-        // Sorted by matched count
-        IdHolderList holders = new SortByCountIdHolderList(query.paging());
         List<ConditionQuery> flatten = ConditionQueryFlatten.flatten(query);
+        // One word has no competing scores. Merging it eagerly would close the cursor at the ID limit.
+        if (flatten.size() == 1 && index.indexLabels().size() == 1 &&
+            query.resultType().isEdge() && !query.paging() &&
+            !query.noLimitAndOffset() && query.rootOriginQuery().aggregate() == null) {
+            IndexQueries queries = constructIndexQueries(flatten.get(0), index);
+            Map.Entry<IndexLabel, ConditionQuery> term = queries.one();
+            IdHolderList holders = new IdHolderList(false);
+            holders.add(this.doIndexQueryBatch(term.getKey(), term.getValue(), true));
+            return holders;
+        }
+
+        IdHolderList holders = new SortByCountIdHolderList(query.paging());
         try {
             for (ConditionQuery q : flatten) {
                 if (!q.noLimit() && flatten.size() > 1) {
@@ -486,7 +496,6 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 IndexQueries queries = constructIndexQueries(q, index);
                 assert !query.paging() || queries.size() <= 1;
                 IdHolder holder = this.doSingleOrJointIndex(queries);
-                // NOTE: ids will be merged into one IdHolder if not in paging
                 holders.add(holder);
             }
             return holders;
@@ -616,7 +625,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
     @Watched(prefix = "index")
     private IdHolder doIndexQuery(IndexLabel indexLabel, ConditionQuery query) {
         if (!query.paging()) {
-            return this.doIndexQueryBatch(indexLabel, query);
+            return this.doIndexQueryBatch(indexLabel, query, false);
         } else {
             return new PagingIdHolder(query, q -> {
                 return this.doIndexQueryOnce(indexLabel, q);
@@ -638,14 +647,18 @@ public class GraphIndexTransaction extends AbstractTransaction {
 
     @Watched(prefix = "index")
     private IdHolder doIndexQueryBatch(IndexLabel indexLabel,
-                                       ConditionQuery query) {
-        boolean keepOrder = this.keepBackendIndexOrder(indexLabel, query);
+                                       ConditionQuery query, boolean singleWord) {
+        boolean keepOrder = singleWord || this.keepBackendIndexOrder(indexLabel, query);
         Query root = query.rootOriginQuery();
-        boolean secondaryEdge = root.resultType().isEdge() &&
-                                query.resultType() == HugeType.SECONDARY_INDEX;
-        // An aggregate relies on the backend limit and cannot stop a continuation.
+        boolean edge = root.resultType().isEdge();
+        boolean secondary = edge && query.resultType() == HugeType.SECONDARY_INDEX;
+        boolean shard = edge && query.resultType().isShardIndex();
+        // Aggregates rely on the backend limit and cannot stop a continuation.
         boolean readOn = !query.noLimit() && root.aggregate() == null &&
-                         (indexLabel.indexType().isRange() || secondaryEdge);
+                         (indexLabel.indexType().isRange() || secondary || shard || singleWord);
+        if (shard && root.aggregate() == null && root instanceof ConditionQuery condition) {
+            condition.shard(true);
+        }
         if (readOn && !this.storeFeatures().supportsQueryByPage()) {
             query.limit(Query.NO_LIMIT);
             readOn = false;
@@ -942,6 +955,9 @@ public class GraphIndexTransaction extends AbstractTransaction {
                     // This is an index field of search index
                     Id field = (Id) key;
                     BaseProperty<?> property = element.getProperty(field);
+                    if (property == null) {
+                        return false;
+                    }
                     String propValue = IndexBuilder.propertyValueToString(property.value());
                     String fieldValue = (String) query.userpropValue(field);
                     if (this.matchSearchIndexWords(propValue, fieldValue)) {
