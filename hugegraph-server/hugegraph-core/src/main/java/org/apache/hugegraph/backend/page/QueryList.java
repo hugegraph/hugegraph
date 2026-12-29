@@ -85,6 +85,14 @@ public final class QueryList<R> implements AutoCloseable {
     }
 
     public QueryResults<R> fetch(int pageSize) {
+        return this.fetch(pageSize, false);
+    }
+
+    public QueryResults<R> fetchRaw(int pageSize) {
+        return this.fetch(pageSize, true);
+    }
+
+    private QueryResults<R> fetch(int pageSize, boolean raw) {
         assert !this.queries.isEmpty();
         if (this.parent.paging()) {
             @SuppressWarnings("resource") // closed by QueryResults
@@ -103,7 +111,7 @@ public final class QueryList<R> implements AutoCloseable {
             protected void closeResources() throws Exception {
                 QueryList.this.close();
             }
-        }, FlattenQuery::iterator);
+        }, query -> query.iterator(raw));
     }
 
     @Override
@@ -148,7 +156,7 @@ public final class QueryList<R> implements AutoCloseable {
          *
          * @return BackendEntry iterator
          */
-        QueryResults<R> iterator();
+        QueryResults<R> iterator(boolean raw);
 
         /**
          * For paging situation
@@ -175,7 +183,7 @@ public final class QueryList<R> implements AutoCloseable {
         }
 
         @Override
-        public QueryResults<R> iterator() {
+        public QueryResults<R> iterator(boolean raw) {
             // Iterate all
             return fetcher().apply(this.query);
         }
@@ -227,18 +235,27 @@ public final class QueryList<R> implements AutoCloseable {
         }
 
         @Override
-        public QueryResults<R> iterator() {
+        public QueryResults<R> iterator(boolean raw) {
             // Iterate all
             if (this.holders.size() == 1) {
-                return this.each(this.holders.get(0));
+                return this.each(this.holders.get(0), raw);
             }
-            return QueryResults.flatMap(this.holders.iterator(), this::each);
+            return QueryResults.flatMap(this.holders.iterator(), holder -> this.each(holder, raw));
         }
 
-        private QueryResults<R> each(IdHolder holder) {
+        private QueryResults<R> each(IdHolder holder, boolean raw) {
             assert !holder.paging();
             Query bindQuery = holder.query();
-            this.updateOffsetIfNeeded(bindQuery);
+            if (raw) {
+                // Raw entries have no downstream predicate check or result window.
+                bindQuery.copyOffset(parent());
+                bindQuery.limit(parent().limit());
+                if (holder instanceof BatchIdHolder batch) {
+                    batch.stopAtLimit();
+                }
+            } else {
+                this.updateOffsetIfNeeded(bindQuery);
+            }
 
             // Iterate by all
             if (holder instanceof FixedIdHolder) {

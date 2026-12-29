@@ -650,8 +650,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
         // Aggregates rely on the backend limit and cannot stop a continuation.
         boolean readOn = !query.noLimit() && root.aggregate() == null &&
                          (indexLabel.indexType().isRange() || shard || singleWord);
-        if (shard && root.aggregate() == null && !root.noLimitAndOffset() &&
-            root instanceof ConditionQuery condition) {
+        if (shard && root.aggregate() == null && root instanceof ConditionQuery condition) {
             condition.shard(true);
         }
         if (readOn && !this.storeFeatures().supportsQueryByPage()) {
@@ -950,6 +949,9 @@ public class GraphIndexTransaction extends AbstractTransaction {
                     // This is an index field of search index
                     Id field = (Id) key;
                     BaseProperty<?> property = element.getProperty(field);
+                    if (property == null) {
+                        return false;
+                    }
                     String propValue = IndexBuilder.propertyValueToString(property.value());
                     String fieldValue = (String) query.userpropValue(field);
                     if (this.matchSearchIndexWords(propValue, fieldValue)) {

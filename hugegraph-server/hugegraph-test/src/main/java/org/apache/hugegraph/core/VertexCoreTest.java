@@ -6203,16 +6203,41 @@ public class VertexCoreTest extends BaseCoreTest {
 
     @Test
     public void testShardLimitCountsEachVertexOnceAcrossBatches() {
+        this.assertShardVertexWindow(0, 31, 10);
+    }
+
+    @Test
+    public void testShardSkipAfterOverwrite() {
+        this.assertShardVertexWindow(3, -1, 7);
+    }
+
+    @Test
+    public void testShardWithoutLimitAfterOverwrite() {
+        this.assertShardVertexWindow(0, -1, 10);
+    }
+
+    private void assertShardVertexWindow(int low, int high, int expected) {
         this.initOverwrittenTags(IndexType.SHARD, false);
         for (long id = 21; id <= 30; id++) {
             graph().addVertex(T.label, "event", T.id, id, "kind", 3, "tag", "violet", "num", (int) id + 100);
         }
         this.commitTx();
 
-        List<Object> ids = graph().traversal().V().hasLabel("event").has("tag", "violet")
-                                  .has("num", P.gte(1)).limit(31).id().toList();
-        Assert.assertEquals(10, ids.size());
-        Assert.assertEquals(10, new HashSet<>(ids).size());
+        GraphTransaction tx = this.params().graphTransaction();
+        int previous = Whitebox.getInternalState(tx, "batchSize");
+        try {
+            Whitebox.setInternalState(tx, "batchSize", 4);
+            GraphTraversal<Vertex, Vertex> vertices = graph().traversal().V().hasLabel("event")
+                                                               .has("tag", "violet").has("num", P.gte(1));
+            if (low > 0 || high >= 0) {
+                vertices.range(low, high);
+            }
+            List<Object> ids = vertices.id().toList();
+            Assert.assertEquals(expected, ids.size());
+            Assert.assertEquals(expected, new HashSet<>(ids).size());
+        } finally {
+            Whitebox.setInternalState(tx, "batchSize", previous);
+        }
     }
 
     @Test
@@ -6234,6 +6259,18 @@ public class VertexCoreTest extends BaseCoreTest {
         this.initOverwrittenTags(IndexType.SEARCH, false);
         this.assertCurrentTags(graph().traversal().V().hasLabel("event")
                                      .has("tag", ConditionP.textContains("violet")).limit(10).toList(), 10);
+    }
+
+    @Test
+    public void testSearchLimitAfterRemovingNullableProperty() {
+        this.initOverwrittenTags(IndexType.SEARCH, false);
+        for (long id = 21; id <= 25; id++) {
+            graph().addVertex(T.label, "event", T.id, id, "kind", 3, "num", (int) id);
+        }
+        this.commitTx();
+
+        this.assertCurrentTags(graph().traversal().V().hasLabel("event")
+                                     .has("tag", ConditionP.textContains("violet")).limit(30).toList(), 5);
     }
 
     @Test
@@ -6273,12 +6310,40 @@ public class VertexCoreTest extends BaseCoreTest {
         }
     }
 
+    @Test
+    public void testRawShardOffsetAndLimit() {
+        this.assertRawVertexWindow(IndexType.SHARD);
+    }
+
+    @Test
+    public void testRawSearchOffsetAndLimit() {
+        this.assertRawVertexWindow(IndexType.SEARCH);
+    }
+
+    private void assertRawVertexWindow(IndexType type) {
+        this.initOverwrittenTags(type, false);
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
+        Id tag = graph().propertyKey("tag").id();
+        query.query(type == IndexType.SEARCH ? Condition.textContains(tag, "orange") :
+                    Condition.eq(tag, "orange"));
+        query.offset(3L);
+        query.limit(4L);
+
+        List<Id> ids = new ArrayList<>();
+        this.params().graphTransaction().query(query).iterator().forEachRemaining(entry -> ids.add(entry.id()));
+        Assert.assertEquals(3L, query.actualOffset());
+        Assert.assertEquals(4, ids.size());
+        Assert.assertEquals(4, new HashSet<>(ids).size());
+    }
+
     private void initOverwrittenTags(IndexType type, boolean joint) {
         SchemaManager schema = graph().schema();
         schema.propertyKey("tag").asText().create();
         schema.propertyKey("num").asInt().create();
         schema.propertyKey("kind").asInt().create();
-        schema.vertexLabel("event").useCustomizeNumberId().properties("tag", "num", "kind").create();
+        schema.vertexLabel("event").useCustomizeNumberId().properties("tag", "num", "kind")
+              .nullableKeys("tag").create();
         if (joint) {
             schema.indexLabel("eventByKind").onV("event").by("kind").secondary().rebuild(false).create();
         }
