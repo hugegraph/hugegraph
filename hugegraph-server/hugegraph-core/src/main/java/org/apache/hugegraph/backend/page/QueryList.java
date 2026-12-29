@@ -316,8 +316,8 @@ public final class QueryList<R> implements AutoCloseable {
                 return;
             }
             // Stale secondary entries must not consume the vertex offset.
-            if (parent.resultType().isVertex() && parent.aggregate() == null &&
-                query.resultType() == HugeType.SECONDARY_INDEX) {
+            if (parent.offset() > 0L && parent.resultType().isVertex() &&
+                parent.aggregate() == null && query.resultType() == HugeType.SECONDARY_INDEX) {
                 return;
             }
             // Others sub-query may update parent offset, so copy to this query

@@ -9275,22 +9275,43 @@ public class VertexCoreTest extends BaseCoreTest {
         Assert.assertTrue(expected.containsAll(ids));
     }
 
+    @Test
+    public void testJointSecondaryIndexesWithOffsetAfterOverwrite() {
+        Set<Object> expected = this.initOverwrittenEvents();
+        GraphTransaction tx = this.params().graphTransaction();
+        String threshold = "indexTx.indexIntersectThresh";
+        int previous = Whitebox.getInternalState(tx, threshold);
+        try {
+            // Keep both 30-ID sets below the cutoff for switching to a single index.
+            Whitebox.setInternalState(tx, threshold, 31);
+            List<Object> ids = graph().traversal().V().has("num", 1).has("kind", 3)
+                                      .range(3, 13).id().toList();
+            Assert.assertEquals(7, ids.size());
+            Assert.assertEquals(7, new HashSet<>(ids).size());
+            Assert.assertTrue(expected.containsAll(ids));
+        } finally {
+            Whitebox.setInternalState(tx, threshold, previous);
+        }
+    }
+
     private Set<Object> initOverwrittenEvents() {
         SchemaManager schema = graph().schema();
         schema.propertyKey("num").asInt().create();
-        schema.vertexLabel("event").useCustomizeNumberId().properties("num").create();
+        schema.propertyKey("kind").asInt().create();
+        schema.vertexLabel("event").useCustomizeNumberId().properties("num", "kind").create();
+        schema.indexLabel("eventByKind").onV("event").by("kind").secondary().rebuild(false).create();
         schema.indexLabel("eventByNum").onV("event").by("num").secondary().rebuild(false).create();
 
         Set<Object> expected = new HashSet<>();
         for (long id = 1; id <= 30; id++) {
-            Vertex vertex = graph().addVertex(T.label, "event", T.id, id, "num", 1);
+            Vertex vertex = graph().addVertex(T.label, "event", T.id, id, "num", 1, "kind", 3);
             if (id > 20) {
                 expected.add(vertex.id());
             }
         }
         this.commitTx();
         for (long id = 1; id <= 20; id++) {
-            graph().addVertex(T.label, "event", T.id, id, "num", 2);
+            graph().addVertex(T.label, "event", T.id, id, "num", 2, "kind", 3);
         }
         this.commitTx();
         return expected;

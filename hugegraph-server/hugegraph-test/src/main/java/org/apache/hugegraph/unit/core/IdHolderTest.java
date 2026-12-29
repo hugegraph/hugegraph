@@ -98,6 +98,7 @@ public class IdHolderTest {
         parent.limit(2L);
         ConditionQuery indexQuery = new ConditionQuery(HugeType.RANGE_INT_INDEX, parent);
         indexQuery.limit(2L);
+        indexQuery.capacity(2L);
         Iterator<BackendEntry> entries = new BatchIterator<>() {
             private boolean read;
 
@@ -126,6 +127,7 @@ public class IdHolderTest {
             return ids(IdGenerator.of(1L), IdGenerator.of(2L));
         }).continueAfterLimit(query -> {
             Assert.assertTrue(query.paging());
+            Assert.assertEquals(2L, query.limit());
             long id = 1L + 2L * pages.incrementAndGet();
             // The second page is the last one
             return new PageIds(ids(IdGenerator.of(id), IdGenerator.of(id + 1L)),

@@ -1694,6 +1694,17 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 return this.parentQuery;
             }
 
+            @Override
+            public void copyOffset(Query parent) {
+                // Intersecting IDs does not validate overwritten secondary values.
+                if (parent.offset() > 0L && parent.resultType().isVertex() &&
+                    parent.aggregate() == null && this.queries.stream().anyMatch(
+                            q -> q.resultType() == HugeType.SECONDARY_INDEX)) {
+                    return;
+                }
+                super.copyOffset(parent);
+            }
+
             @SuppressWarnings("unused")
             public Query originJointQuery() {
                 List<Query> origins = new ArrayList<>();

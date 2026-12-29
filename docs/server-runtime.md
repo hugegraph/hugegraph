@@ -505,7 +505,9 @@ For a non-paged vertex lookup such as `g.V().has("num", 1).limit(10)`, only
 vertices whose current value still matches count toward the limit. If ten
 vertices match, the first read returns all ten even when earlier index entries
 refer to changed vertices. Replacing `limit(10)` with `range(3, 13)` skips
-three matches and returns the remaining seven.
+three matches and returns the remaining seven. The same rule applies when
+the query intersects two secondary indexes. Each additional page stays
+within the query's capacity limit.
 
 ### Counts and transaction visibility
 
