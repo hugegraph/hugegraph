@@ -7520,6 +7520,31 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testRawEdgeWindowAcrossOwnersAndIndexes() {
+        graph().schema().indexLabel("authoredByScore").onE("authored").by("score").range().create();
+        Vertex first = graph().addVertex(T.label, "author", "id", 1, "name", "Ann", "age", 31, "lived", "Rome");
+        Vertex second = graph().addVertex(T.label, "author", "id", 2, "name", "Bob", "age", 34, "lived", "Paris");
+        for (int i = 0; i < 4; i++) {
+            Vertex book = graph().addVertex(T.label, "book", "name", "Book " + i);
+            (i < 3 ? first : second).addEdge("authored", book, "score", i);
+        }
+        this.commitTx();
+
+        Condition owner = Condition.and(Condition.eq(HugeKeys.OWNER_VERTEX, first.id()),
+                                        Condition.eq(HugeKeys.DIRECTION, Directions.OUT));
+        Condition index = Condition.gte(graph().propertyKey("score").id(), 3);
+        for (int offset : new int[]{0, 2, 3, 4}) {
+            ConditionQuery query = new ConditionQuery(HugeType.EDGE);
+            query.eq(HugeKeys.LABEL, graph().edgeLabel("authored").id());
+            query.query(Condition.or(owner, index));
+            query.offset(offset);
+            query.limit(2L);
+            Assert.assertEquals(Math.min(2, 4 - offset), this.countRawEdges(query));
+            Assert.assertEquals(offset, query.actualOffset());
+        }
+    }
+
+    @Test
     public void testRawEdgeIndexOffsetAndLimit() {
         graph().schema().indexLabel("byWriter").onE("authored").by("contribution").secondary().create();
         this.overwriteEdgeScores();
