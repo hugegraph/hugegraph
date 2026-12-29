@@ -708,6 +708,76 @@ public class VertexCoreTest extends BaseCoreTest {
         Assert.assertEquals(2, this.queryNum("row1", P.lt(rows + 2), 0, 5).size());
     }
 
+    @Test
+    public void testRangeOffsetAfterOverwrite() {
+        this.overwriteRangePrefix();
+        List<Object> ids = graph().traversal().V().hasLabel("event")
+                                  .has("num", P.gte(1)).range(3, 13).id().toList();
+        this.assertRangeIds(ids, 24, 30);
+    }
+
+    @Test
+    public void testRangeWindowAfterOverwrite() {
+        this.overwriteRangePrefix();
+        List<Object> ids = graph().traversal().V().hasLabel("event")
+                                  .has("num", P.gte(1)).range(3, 7).id().toList();
+        this.assertRangeIds(ids, 24, 27);
+    }
+
+    @Test
+    public void testRangeSkipAfterOverwrite() {
+        this.overwriteRangePrefix();
+        List<Object> ids = graph().traversal().V().hasLabel("event")
+                                  .has("num", P.gte(1)).skip(3).id().toList();
+        this.assertRangeIds(ids, 24, 30);
+    }
+
+    private void assertRangeIds(List<Object> ids, int first, int last) {
+        Set<Id> expected = new HashSet<>();
+        for (int i = first; i <= last; i++) {
+            expected.add(IdGenerator.of("event-" + i));
+        }
+        Assert.assertEquals(expected.size(), ids.size());
+        Assert.assertEquals(expected, new HashSet<>(ids));
+    }
+
+    @Test
+    public void testRangeIntersectionOffsetAfterOverwrite() {
+        this.overwriteRangePrefix();
+        List<Object> ids = graph().traversal().V().hasLabel("event").has("num", P.gte(1))
+                                  .has("rank", P.gte(0)).range(3, 13).id().toList();
+        Assert.assertEquals(7, ids.size());
+        Assert.assertEquals(7, new HashSet<>(ids).size());
+    }
+
+    @Test
+    public void testRawRangeOffsetAndLimit() {
+        this.overwriteRangePrefix();
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
+        query.query(Condition.gte(graph().propertyKey("num").id(), 21));
+        query.offset(3L);
+        query.limit(4L);
+
+        List<Id> ids = new ArrayList<>();
+        this.params().graphTransaction().query(query).iterator().forEachRemaining(entry -> ids.add(entry.id()));
+        Assert.assertEquals(3L, query.actualOffset());
+        Assert.assertEquals(4, ids.size());
+        Assert.assertEquals(4, new HashSet<>(ids).size());
+    }
+
+    private void overwriteRangePrefix() {
+        this.initNumberRows("event");
+        for (int i = 1; i <= 30; i++) {
+            graph().addVertex(T.label, "event", T.id, "event-" + i, "num", i, "rank", i);
+        }
+        this.commitTx();
+        for (int i = 1; i <= 20; i++) {
+            graph().addVertex(T.label, "event", T.id, "event-" + i, "num", -1, "rank", i);
+        }
+        this.commitTx();
+    }
+
     private List<Integer> queryNum(String label, P<Integer> range, int offset, int limit) {
         List<Integer> nums = new ArrayList<>();
         graph().traversal().V().hasLabel(label).has("num", range)

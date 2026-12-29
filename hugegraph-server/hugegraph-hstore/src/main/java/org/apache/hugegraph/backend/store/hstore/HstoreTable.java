@@ -669,7 +669,8 @@ public class HstoreTable extends BackendTable<Session, BackendEntry> {
 
     static boolean shouldUseOrderedRangeScan(IdRangeQuery query) {
         return query.resultType().isRangeIndex() &&
-               (query.paging() || !query.noLimitAndOffset());
+               (query.paging() || !query.noLimitAndOffset() ||
+                query.rootOriginQuery().offset() > 0L);
     }
 
     static byte[] rangeIndexScanStart(IdRangeQuery query, byte[] start) {
