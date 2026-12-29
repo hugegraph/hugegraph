@@ -534,6 +534,15 @@ its bulk. It is not replaced by a single backend count. For example, with three
 vertices, `g.V().V().count()` returns `9L`, while `g.V().count()` returns `3L` and
 remains eligible for count optimization.
 
+### Indexed edge queries after an overwrite
+
+`g.E().hasLabel("rated").has("score", P.gt(5))` checks each edge's current score.
+An edge whose score changed from 8 to 1 is excluded even if its old range
+index entry is still present. The same check applies to equality queries on
+secondary indexes. For a non-paged lookup, `limit(n)` and
+`range(low, high)` count the edges that still match, including when the
+query intersects two indexes.
+
 ### Read-only application checks
 
 Run these against an existing graph, replacing the label, keys and values with ones

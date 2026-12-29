@@ -446,18 +446,22 @@ public class GraphIndexTransaction extends AbstractTransaction {
 
     private static ConditionQuery prepareIndexQuery(ConditionQuery query, MatchedIndex index) {
         Id label = query.singleConditionValueOrNull(HugeKeys.LABEL);
-        if (!query.resultType().isEdge() || label == null ||
-            index.schemaLabel().id().equals(label)) {
+        if (label == null || !(index.schemaLabel() instanceof EdgeLabel edgeLabel)) {
             return query;
         }
-        // BaseEdge exposes the parent as LABEL and the actual child as SUB_LABEL.
-        // Filter on the child after fetching from the shared parent index.
+        boolean shared = !edgeLabel.id().equals(label);
+        if (!shared && !edgeLabel.hasFather()) {
+            return query;
+        }
+        // BaseEdge exposes a child as SUB_LABEL even when its own index supplied the ID.
         ConditionQuery filtered = query.copy();
         filtered.unsetCondition(HugeKeys.LABEL);
         filtered.eq(HugeKeys.SUB_LABEL, label);
-        filtered.optimized(OptimizedType.INDEX_FILTER);
-        if (!query.paging()) {
-            filtered.limit(Query.NO_LIMIT);
+        if (shared) {
+            filtered.optimized(OptimizedType.INDEX_FILTER);
+            if (!query.paging()) {
+                filtered.limit(Query.NO_LIMIT);
+            }
         }
         if (!index.containsSearchIndex()) {
             // Search queries install their word-aware filter after rewriting.
@@ -636,10 +640,12 @@ public class GraphIndexTransaction extends AbstractTransaction {
     private IdHolder doIndexQueryBatch(IndexLabel indexLabel,
                                        ConditionQuery query) {
         boolean keepOrder = this.keepBackendIndexOrder(indexLabel, query);
-        // The limit is for results, an old index entry doesn't lead to one.
-        // An aggregate doesn't stop at the limit itself, so it can't read on.
-        boolean readOn = !query.noLimit() && indexLabel.indexType().isRange() &&
-                         query.rootOriginQuery().aggregate() == null;
+        Query root = query.rootOriginQuery();
+        boolean secondaryEdge = root.resultType().isEdge() &&
+                                query.resultType() == HugeType.SECONDARY_INDEX;
+        // An aggregate relies on the backend limit and cannot stop a continuation.
+        boolean readOn = !query.noLimit() && root.aggregate() == null &&
+                         (indexLabel.indexType().isRange() || secondaryEdge);
         if (readOn && !this.storeFeatures().supportsQueryByPage()) {
             query.limit(Query.NO_LIMIT);
             readOn = false;

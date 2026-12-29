@@ -7380,6 +7380,91 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testLabeledRangeIndexAfterEdgeOverwrite() {
+        graph().schema().indexLabel("authoredByScore").onE("authored").by("score").range().create();
+        Set<Object> expected = this.overwriteEdgeScores();
+        List<Object> ids = graph().traversal().E().hasLabel("authored").has("score", P.gt(5)).id().toList();
+        Assert.assertEquals(expected.size(), ids.size());
+        Assert.assertEquals(expected, new HashSet<>(ids));
+        Assert.assertEquals(20, graph().traversal().E().hasLabel("authored").has("score", 1).toList().size());
+        Assert.assertEquals(30, graph().traversal().E().hasLabel("authored").toList().size());
+    }
+
+    @Test
+    public void testLabeledSecondaryIndexAfterEdgeOverwrite() {
+        graph().schema().indexLabel("authoredByScore").onE("authored").by("score").secondary().create();
+        Set<Object> expected = this.overwriteEdgeScores();
+        List<Object> ids = graph().traversal().E().hasLabel("authored").has("score", 8).id().toList();
+        Assert.assertEquals(expected.size(), ids.size());
+        Assert.assertEquals(expected, new HashSet<>(ids));
+    }
+
+    @Test
+    public void testLabeledRangeIndexOffsetAfterEdgeOverwrite() {
+        graph().schema().indexLabel("authoredByScore").onE("authored").by("score").range().create();
+        Set<Object> expected = this.overwriteEdgeScores();
+        List<Object> ids = graph().traversal().E().hasLabel("authored").has("score", P.gt(5))
+                                  .range(3, 13).id().toList();
+        Assert.assertEquals(7, ids.size());
+        Assert.assertEquals(7, new HashSet<>(ids).size());
+        Assert.assertTrue(expected.containsAll(ids));
+    }
+
+    @Test
+    public void testLabeledJointIndexOffsetAfterEdgeOverwrite() {
+        SchemaManager schema = graph().schema();
+        schema.indexLabel("authoredByScore").onE("authored").by("score").range().create();
+        schema.indexLabel("authoredByContribution").onE("authored").by("contribution").secondary().create();
+        Set<Object> expected = this.overwriteEdgeScores();
+        GraphTransaction tx = this.params().graphTransaction();
+        String threshold = "indexTx.indexIntersectThresh";
+        int previous = Whitebox.getInternalState(tx, threshold);
+        try {
+            // Both 30-ID sets must fit below the cutoff for falling back to a single index.
+            Whitebox.setInternalState(tx, threshold, 31);
+            List<Object> ids = graph().traversal().E().hasLabel("authored").has("score", P.gt(5))
+                                      .has("contribution", "writer").range(3, 13).id().toList();
+            Assert.assertEquals(7, ids.size());
+            Assert.assertEquals(7, new HashSet<>(ids).size());
+            Assert.assertTrue(expected.containsAll(ids));
+        } finally {
+            Whitebox.setInternalState(tx, threshold, previous);
+        }
+    }
+
+    @Test
+    public void testLabeledSecondaryIndexLimitAfterEdgeOverwrite() {
+        graph().schema().indexLabel("authoredByScore").onE("authored").by("score").secondary().create();
+        Set<Object> expected = this.overwriteEdgeScores();
+        List<Object> ids = graph().traversal().E().hasLabel("authored").has("score", 8).limit(10).id().toList();
+        Assert.assertEquals(expected.size(), ids.size());
+        Assert.assertEquals(expected, new HashSet<>(ids));
+    }
+
+    private Set<Object> overwriteEdgeScores() {
+        HugeGraph graph = graph();
+        Vertex author = graph.addVertex(T.label, "author", "id", 1, "name", "James",
+                                        "age", 62, "lived", "Canada");
+        List<Vertex> changed = new LinkedList<>();
+        Set<Object> kept = new HashSet<>();
+        for (int i = 0; i < 30; i++) {
+            Vertex book = graph.addVertex(T.label, "book", "name", "Book " + (100 + i));
+            Edge edge = author.addEdge("authored", book, "score", 8, "contribution", "writer");
+            if (i < 20) {
+                changed.add(book);
+            } else {
+                kept.add(edge.id());
+            }
+        }
+        graph.tx().commit();
+        for (Vertex book : changed) {
+            author.addEdge("authored", book, "score", 1, "contribution", "writer");
+        }
+        graph.tx().commit();
+        return kept;
+    }
+
+    @Test
     public void testQueryEdgeByStringPropOfOverrideEdge() {
         HugeGraph graph = graph();
         initStrikeIndex();

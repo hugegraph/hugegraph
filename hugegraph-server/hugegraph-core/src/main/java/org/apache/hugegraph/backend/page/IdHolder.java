@@ -224,6 +224,9 @@ public abstract class IdHolder {
         private PageIds fetchNextPage(long pageSize) {
             // Mostly a few results are missing, so start with a small page
             pageSize = Math.min(pageSize, 2L * this.count + 10L);
+            if (this.query.capacity() != Query.NO_CAPACITY) {
+                pageSize = Math.min(pageSize, this.query.capacity());
+            }
             ConditionQuery pageQuery = (ConditionQuery) this.query.copy();
             // The caller skips the offset
             pageQuery.offset(0L);

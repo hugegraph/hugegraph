@@ -310,8 +310,11 @@ public final class QueryList<R> implements AutoCloseable {
         private void updateOffsetIfNeeded(Query query) {
             Query parent = parent();
             assert parent instanceof ConditionQuery;
-            OptimizedType optimized = ((ConditionQuery) parent).optimized();
-            if (optimized == OptimizedType.INDEX_FILTER) {
+            ConditionQuery condition = (ConditionQuery) parent;
+            // An intersection can still contain an edge whose indexed property changed.
+            boolean filterEdges = parent.offset() > 0L && parent.resultType().isEdge() &&
+                                  parent.aggregate() == null && !condition.allSysprop();
+            if (condition.optimized() == OptimizedType.INDEX_FILTER || filterEdges) {
                 return;
             }
             // Others sub-query may update parent offset, so copy to this query

@@ -292,6 +292,19 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
     }
 
     @Test
+    public void testLabeledSubEdgeAfterOverwriteWithDirectIndex() {
+        Assume.assumeTrue(storeFeatures().supportsFatherAndSubEdgeLabel());
+        Edge edge = this.addSubEdges().get(0);
+        graph().schema().indexLabel("subAByName").onE("subA").by("coverageName").secondary().create();
+        edge.outVertex().addEdge("subA", edge.inVertex(), "coverageName", "updated", "coverageScore", 1);
+        this.commitTx();
+
+        Assert.assertFalse(graph().traversal().E().hasLabel("subA").has("coverageName", "same").hasNext());
+        Assert.assertEquals(List.of(edge.id()), graph().traversal().E().hasLabel("subA")
+                                                     .has("coverageName", "updated").id().toList());
+    }
+
+    @Test
     public void testLabeledSubEdgeUsesParentRangeJointAndSearchIndexes() {
         Assume.assumeTrue(storeFeatures().supportsFatherAndSubEdgeLabel());
         SchemaManager schema = graph().schema();

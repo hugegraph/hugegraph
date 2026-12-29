@@ -1949,49 +1949,17 @@ public class GraphTransaction extends IndexableTransaction {
         if (cq == null || cq.resultType().isVertex() != elem.type().isVertex()) {
             return true;
         }
-        if (cq.singleConditionValueOrNull(HugeKeys.LABEL) != null &&
-            cq.resultType().isEdge()) {
-            if (cq.conditions().size() == 1) {
-                // g.E().hasLabel(xxx)
-                return true;
-            }
-            if (context.optimizedType() == OptimizedType.INDEX) {
-                // g.E().hasLabel(xxx).has(yyy)
-                // consider OptimizedType.INDEX_FILTER occurred in org.apache.hugegraph.core
-                // .EdgeCoreTest.testQueryCount
-                try {
-                    this.indexTx.asyncRemoveIndexLeft(cq, elem);
-                } catch (Throwable e) {
-                    LOG.warn("Failed to remove left index for query '{}', " +
-                             "element '{}'", cq, elem, e);
-                }
-                return true;
-            }
-        }
-
-        if (!context.conditionFilterRequired() || cq.test(elem.element(), context.resultsFilter())) {
-            if (cq.existLeftIndex(elem.id())) {
-                /*
-                 * Both have correct and left index, wo should return true
-                 * but also needs to clean up left index
-                 */
-                try {
-                    this.indexTx.asyncRemoveIndexLeft(cq, elem);
-                } catch (Throwable e) {
-                    LOG.warn("Failed to remove left index for query '{}', " +
-                             "element '{}'", cq, elem, e);
-                }
-            }
-
-            /* Return true if:
-             * 1.not query by index or by primary-key/sort-key
-             *   (context.optimizedType() == 0 means query just by sysprop)
-             * 2.the result match all conditions
-             */
+        if (cq.resultType().isEdge() && cq.allSysprop() &&
+            (cq.conditionsSize() == 1 || context.optimizedType() == OptimizedType.INDEX) &&
+            cq.singleConditionValueOrNull(HugeKeys.LABEL) != null) {
             return true;
         }
 
-        if (context.optimizedType() == OptimizedType.INDEX) {
+        boolean matched = !context.conditionFilterRequired() ||
+                          cq.test(elem.element(), context.resultsFilter());
+        boolean cleanup = matched ? cq.existLeftIndex(elem.id()) :
+                          context.optimizedType() == OptimizedType.INDEX;
+        if (cleanup) {
             try {
                 this.indexTx.asyncRemoveIndexLeft(cq, elem);
             } catch (Throwable e) {
@@ -1999,7 +1967,7 @@ public class GraphTransaction extends IndexableTransaction {
                          "element '{}'", cq, elem, e);
             }
         }
-        return false;
+        return matched;
     }
 
     protected <T extends HugeElement> QueryResults<T> filterExpiredBatches(QueryResults<T> batches) {
