@@ -32,6 +32,7 @@ import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.query.QueryBatch;
 import org.apache.hugegraph.backend.query.QueryBatch.BatchIterator;
 import org.apache.hugegraph.backend.query.QueryResults;
+import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.Bytes;
 import org.apache.hugegraph.util.E;
 
@@ -312,6 +313,11 @@ public final class QueryList<R> implements AutoCloseable {
             assert parent instanceof ConditionQuery;
             OptimizedType optimized = ((ConditionQuery) parent).optimized();
             if (optimized == OptimizedType.INDEX_FILTER) {
+                return;
+            }
+            // Stale secondary entries must not consume the vertex offset.
+            if (parent.resultType().isVertex() && parent.aggregate() == null &&
+                query.resultType() == HugeType.SECONDARY_INDEX) {
                 return;
             }
             // Others sub-query may update parent offset, so copy to this query

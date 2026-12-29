@@ -498,6 +498,15 @@ equality or range queries. Values normalize by instant to the existing `java.uti
 millisecond representation; offsets do not change the stored instant, and sub-
 millisecond precision is truncated. Existing DATE data needs no migration.
 
+### Limits on secondary index lookups
+
+A vertex overwrite can leave an old value in a secondary index until cleanup.
+For a non-paged vertex lookup such as `g.V().has("num", 1).limit(10)`, only
+vertices whose current value still matches count toward the limit. If ten
+vertices match, the first read returns all ten even when earlier index entries
+refer to changed vertices. Replacing `limit(10)` with `range(3, 13)` skips
+three matches and returns the remaining seven.
+
 ### Counts and transaction visibility
 
 Counts made inside a transaction include that transaction's uncommitted vertex and edge
