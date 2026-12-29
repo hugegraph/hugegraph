@@ -87,6 +87,37 @@ public class GraphTransactionTest {
     }
 
     @Test
+    public void testRangeIndexCleanupContinuesAfterLabelRemoval() throws Exception {
+        try (RangeFixture fixture = new RangeFixture(true)) {
+            HugeGraph graph = fixture.graph;
+            graph.initSystemInfo();
+            fixture.write(1);
+            fixture.write(5);
+            RemoveLeftIndexJob current = fixture.jobForLeftValue(1);
+
+            for (int num : new int[]{1, 5}) {
+                graph.addVertex(T.label, "other", T.id, 2L, "num", num);
+                graph.tx().commit();
+            }
+            HugeVertex other = (HugeVertex) graph.vertex(2L);
+            ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+            query.eq(HugeKeys.LABEL, other.schemaLabel().id());
+            query.query(Condition.gte(fixture.key, 0));
+            query.optimized(OptimizedType.INDEX);
+            RemoveLeftIndexJob dropped = fixture.jobForLeftValue(query, other, 1);
+            graph.tx().commit();
+            graph.schema().vertexLabel("other").remove();
+            graph.taskScheduler().waitUntilAllTasksCompleted(30);
+
+            Assert.assertTrue(fixture.hasOldEntry());
+            fixture.run(dropped, current);
+            Assert.assertNull(query.getLeftIndexOfElement(other.id()));
+            Assert.assertFalse(fixture.hasOldEntry());
+            fixture.assertIndexed(5);
+        }
+    }
+
+    @Test
     public void testRangeIndexCleanupKeepsValueOfNextBatch() throws Exception {
         try (RangeFixture fixture = new RangeFixture(true)) {
             fixture.write(1);
@@ -391,14 +422,24 @@ public class GraphTransactionTest {
         }
 
         private RemoveLeftIndexJob jobForLeftValue(int num) throws Exception {
-            HugeVertex vertex = this.vertex();
-            this.query.recordIndexValue(this.key, this.id, num);
-            Assert.assertFalse(this.query.test(vertex.element()));
+            return this.jobForLeftValue(this.query, this.vertex(), num);
+        }
+
+        private RemoveLeftIndexJob jobForLeftValue(ConditionQuery query, HugeVertex vertex, int num) throws Exception {
+            query.recordIndexValue(this.key, vertex.id(), num);
+            Assert.assertFalse(query.test(vertex.element()));
             Constructor<RemoveLeftIndexJob> constructor =
                     RemoveLeftIndexJob.class.getDeclaredConstructor(
                             ConditionQuery.class, HugeElement.class);
             constructor.setAccessible(true);
-            return constructor.newInstance(this.query, vertex);
+            return constructor.newInstance(query, vertex);
+        }
+
+        private boolean hasOldEntry() {
+            ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+            query.eq(HugeKeys.LABEL, this.graph.vertexLabel("row").id());
+            query.query(Condition.lt(this.key, 3));
+            return this.params.graphTransaction().query(query).toList().iterator().hasNext();
         }
 
         private EphemeralJob<?> writerJob(int num) {
