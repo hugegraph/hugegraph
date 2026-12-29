@@ -28,6 +28,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
 import org.apache.hugegraph.exception.HugeException;
@@ -7502,13 +7503,20 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
-    public void testLabeledSearchAfterRemovingNullableProperty() {
+    public void testLabeledSearchAfterRemovingNullableProperty() throws TimeoutException {
         graph().schema().indexLabel("byWriter").onE("authored").by("contribution").search().create();
         Set<Object> expected = this.overwriteEdgeScores("score", 1);
         List<Object> ids = graph().traversal().E().hasLabel("authored")
                                   .has("contribution", ConditionP.textContains("writer")).id().toList();
         Assert.assertEquals(expected.size(), ids.size());
         Assert.assertEquals(expected, new HashSet<>(ids));
+        this.commitTx();
+        graph().taskScheduler().waitUntilAllTasksCompleted(30);
+
+        ConditionQuery query = new ConditionQuery(HugeType.EDGE);
+        query.eq(HugeKeys.LABEL, graph().edgeLabel("authored").id());
+        query.query(Condition.textContains(graph().propertyKey("contribution").id(), "writer"));
+        Assert.assertEquals(expected.size(), this.countRawEdges(query));
     }
 
     @Test
@@ -7521,13 +7529,17 @@ public class EdgeCoreTest extends BaseCoreTest {
         query.offset(3L);
         query.limit(4L);
 
+        Assert.assertEquals(4, this.countRawEdges(query));
+        Assert.assertEquals(3L, query.actualOffset());
+    }
+
+    private int countRawEdges(ConditionQuery query) {
         Iterator<BackendEntry> entries = this.params().graphTransaction().query(query).iterator();
         int count = 0;
         while (entries.hasNext()) {
             count += entries.next().columnsSize();
         }
-        Assert.assertEquals(3L, query.actualOffset());
-        Assert.assertEquals(4, count);
+        return count;
     }
 
     private Set<Object> overwriteEdgeScores() {
