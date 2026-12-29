@@ -35,20 +35,20 @@ import org.apache.hugegraph.HugeFactory
 import org.apache.hugegraph.event.EventHub
 
 def state = new Binding()
-try {
-    new GroovyShell(state).evaluate(new File(args[0]))
-    assert state.graph.name() == args[1]
-    assert state.g.V().count().next() == 6
-    assert state.g.E().count().next() == 6
-} finally {
-    if (state.hasVariable("graph")) {
-        state.graph.tx().rollback()
-        state.graph.close()
-    } else {
+def shutdown = {
+    if (!state.hasVariable("graph")) {
         // Graph selection registers the shutdown hook before a graph can initialize EventHub.
         EventHub.init(1)
     }
     HugeFactory.shutdown(10L)
+}
+try (AutoCloseable factory = shutdown;
+     AutoCloseable graph = { state.variables.graph?.close() };
+     AutoCloseable transaction = { state.variables.graph?.tx()?.rollback() }) {
+    new GroovyShell(state).evaluate(new File(args[0]))
+    assert state.graph.name() == args[1]
+    assert state.g.V().count().next() == 6
+    assert state.g.E().count().next() == 6
 }
 GROOVY
 
