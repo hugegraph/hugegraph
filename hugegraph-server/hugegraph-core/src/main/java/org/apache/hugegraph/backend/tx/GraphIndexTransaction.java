@@ -636,10 +636,12 @@ public class GraphIndexTransaction extends AbstractTransaction {
     private IdHolder doIndexQueryBatch(IndexLabel indexLabel,
                                        ConditionQuery query) {
         boolean keepOrder = this.keepBackendIndexOrder(indexLabel, query);
-        // The limit is for results, an old index entry doesn't lead to one.
-        // An aggregate doesn't stop at the limit itself, so it can't read on.
-        boolean readOn = !query.noLimit() && indexLabel.indexType().isRange() &&
-                         query.rootOriginQuery().aggregate() == null;
+        Query root = query.rootOriginQuery();
+        boolean secondary = query.resultType() == HugeType.SECONDARY_INDEX &&
+                            root.resultType().isVertex();
+        // Aggregates rely on the index limit and cannot stop a continuation.
+        boolean readOn = !query.noLimit() && root.aggregate() == null &&
+                         (indexLabel.indexType().isRange() || secondary);
         if (readOn && !this.storeFeatures().supportsQueryByPage()) {
             query.limit(Query.NO_LIMIT);
             readOn = false;
@@ -1690,6 +1692,17 @@ public class GraphIndexTransaction extends AbstractTransaction {
             @Override
             public Query originQuery() {
                 return this.parentQuery;
+            }
+
+            @Override
+            public void copyOffset(Query parent) {
+                // Intersecting IDs does not validate overwritten secondary values.
+                if (parent.offset() > 0L && parent.resultType().isVertex() &&
+                    parent.aggregate() == null && this.queries.stream().anyMatch(
+                            q -> q.resultType() == HugeType.SECONDARY_INDEX)) {
+                    return;
+                }
+                super.copyOffset(parent);
             }
 
             @SuppressWarnings("unused")
