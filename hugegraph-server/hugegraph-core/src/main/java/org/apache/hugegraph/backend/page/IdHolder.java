@@ -205,10 +205,6 @@ public abstract class IdHolder {
             return hasNext;
         }
 
-        void stopAtLimit() {
-            this.pageFetcher = null;
-        }
-
         private boolean hasNextPage() {
             if (this.pageFetcher == null || !this.started) {
                 return false;

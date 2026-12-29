@@ -71,7 +71,6 @@ import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.SchemaLabel;
-import org.apache.hugegraph.structure.BaseProperty;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.structure.HugeProperty;
@@ -948,11 +947,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 if (key instanceof Id && indexFields.contains(key)) {
                     // This is an index field of search index
                     Id field = (Id) key;
-                    BaseProperty<?> property = element.getProperty(field);
-                    if (property == null) {
-                        return false;
-                    }
-                    String propValue = IndexBuilder.propertyValueToString(property.value());
+                    Object propValue = element.getPropertyValue(field);
                     String fieldValue = (String) query.userpropValue(field);
                     if (this.matchSearchIndexWords(propValue, fieldValue)) {
                         continue;
@@ -969,8 +964,9 @@ public class GraphIndexTransaction extends AbstractTransaction {
         return newQuery;
     }
 
-    private boolean matchSearchIndexWords(String propValue, String fieldValue) {
-        return IndexBuilder.searchPredicate(this.params().analyzer(), fieldValue).test(propValue);
+    private boolean matchSearchIndexWords(Object propValue, String fieldValue) {
+        return propValue != null &&
+               IndexBuilder.searchPredicate(this.params().analyzer(), fieldValue).test(propValue);
     }
 
     private Set<String> segmentWords(String text) {
@@ -1915,7 +1911,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 if (il.indexType().isSearch()) {
                     Id field = il.indexField();
                     String cond = deletion.getPropertyValue(field);
-                    String actual = element.getPropertyValue(field);
+                    Object actual = element.getPropertyValue(field);
                     if (this.tx.matchSearchIndexWords(actual, cond)) {
                         /*
                          * If query by two search index, one is correct but

@@ -33,6 +33,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -6262,7 +6263,7 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
-    public void testSearchLimitAfterRemovingNullableProperty() {
+    public void testSearchLimitAfterRemovingNullableProperty() throws TimeoutException {
         this.initOverwrittenTags(IndexType.SEARCH, false);
         for (long id = 21; id <= 25; id++) {
             graph().addVertex(T.label, "event", T.id, id, "kind", 3, "num", (int) id);
@@ -6271,6 +6272,13 @@ public class VertexCoreTest extends BaseCoreTest {
 
         this.assertCurrentTags(graph().traversal().V().hasLabel("event")
                                      .has("tag", ConditionP.textContains("violet")).limit(30).toList(), 5);
+        this.commitTx();
+        graph().taskScheduler().waitUntilAllTasksCompleted(30);
+
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
+        query.query(Condition.textContains(graph().propertyKey("tag").id(), "violet"));
+        Assert.assertEquals(5L, IteratorUtils.count(this.params().graphTransaction().query(query).iterator()));
     }
 
     @Test

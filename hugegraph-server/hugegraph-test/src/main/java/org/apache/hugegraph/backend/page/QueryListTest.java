@@ -303,6 +303,96 @@ public class QueryListTest {
     }
 
     @Test
+    public void testRawWindowAcrossIndexHolders() {
+        ConditionQuery root = new ConditionQuery(HugeType.VERTEX);
+        root.offset(3L);
+        root.limit(4L);
+        IdHolderList holders = new IdHolderList(false);
+        holders.add(new FixedIdHolder(new ConditionQuery(HugeType.SECONDARY_INDEX, root), ids(1L, 2L, 3L, 4L, 5L)));
+        holders.add(new FixedIdHolder(new ConditionQuery(HugeType.SECONDARY_INDEX, root), ids(6L, 7L, 8L, 9L, 10L)));
+        QueryList<Id> list = new QueryList<>(root, query -> new QueryResults<>(query.ids().iterator(), query));
+        list.add(holders, 8L);
+        List<Id> result = new ArrayList<>();
+        list.fetchRaw(8, id -> 1L).iterator().forEachRemaining(result::add);
+        Assert.assertEquals(new ArrayList<>(ids(4L, 5L, 6L, 7L)), result);
+        Assert.assertEquals(3L, root.actualOffset());
+    }
+
+    @Test
+    public void testRawWindowSkipsMissingRecords() {
+        ConditionQuery root = new ConditionQuery(HugeType.VERTEX);
+        root.offset(1L);
+        root.limit(2L);
+        IdHolderList holders = new IdHolderList(false);
+        holders.add(new FixedIdHolder(new ConditionQuery(HugeType.SECONDARY_INDEX, root), ids(1L, 2L, 3L, 4L, 5L)));
+        QueryList<Id> list = new QueryList<>(root, query -> {
+            Iterator<Id> records = query.ids().stream()
+                                        .filter(id -> id.asLong() != 1L && id.asLong() != 3L)
+                                        .iterator();
+            return new QueryResults<>(records, query);
+        });
+        list.add(holders, 2L);
+        List<Id> result = new ArrayList<>();
+        list.fetchRaw(2, id -> 1L).iterator().forEachRemaining(result::add);
+        Assert.assertEquals(new ArrayList<>(ids(4L, 5L)), result);
+        Assert.assertEquals(1L, root.actualOffset());
+    }
+
+    @Test
+    public void testRawWindowContinuesPastMissingRecord() {
+        ConditionQuery root = new ConditionQuery(HugeType.VERTEX);
+        root.limit(2L);
+        ConditionQuery index = new ConditionQuery(HugeType.RANGE_INT_INDEX, root);
+        index.limit(2L);
+        TrackedSource source = new TrackedSource(1L);
+        source.page = new PageState(new byte[]{1}, 0, 2);
+        BatchIdHolder holder = new BatchIdHolder(index, source, size -> {
+            source.next();
+            return ids(1L, 2L);
+        }).continueAfterLimit(page -> {
+            Assert.assertEquals(1L, page.limit());
+            return new PageIds(ids(3L), PageState.EMPTY);
+        });
+        IdHolderList holders = new IdHolderList(false);
+        holders.add(holder);
+        QueryList<Id> list = new QueryList<>(root, query -> {
+            Iterator<Id> records = query.ids().stream().filter(id -> id.asLong() != 1L).iterator();
+            return new QueryResults<>(records, query);
+        });
+        list.add(holders, 2L);
+        List<Id> result = new ArrayList<>();
+        list.fetchRaw(2, id -> 1L).iterator().forEachRemaining(result::add);
+        Assert.assertEquals(new ArrayList<>(ids(2L, 3L)), result);
+        Assert.assertEquals(1, source.closed);
+    }
+
+    @Test
+    public void testRawWindowAfterIndexPeek() {
+        ConditionQuery root = new ConditionQuery(HugeType.VERTEX);
+        root.optimized(OptimizedType.INDEX_FILTER);
+        root.offset(3L);
+        root.limit(4L);
+        ConditionQuery index = new ConditionQuery(HugeType.SECONDARY_INDEX, root);
+        TrackedSource source = new TrackedSource(9L);
+        BatchIdHolder holder = new BatchIdHolder(index, source, size -> {
+            Assert.assertEquals(8L, size.longValue());
+            return ids(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L);
+        });
+        holder.peekNext(8L);
+        IdHolderList holders = new IdHolderList(false);
+        holders.add(holder);
+        QueryList<Id> list = new QueryList<>(root, query -> new QueryResults<>(query.ids().iterator(), query));
+        list.add(holders, 8L);
+
+        Iterator<Id> results = list.fetchRaw(8, id -> 1L).iterator();
+        for (long id = 4L; id <= 7L; id++) {
+            Assert.assertEquals(IdGenerator.of(id), results.next());
+        }
+        Assert.assertFalse(results.hasNext());
+        Assert.assertEquals(1, source.closed);
+    }
+
+    @Test
     public void testClosingQueryListReleasesUnconsumedHolders() throws Exception {
         this.assertHoldersClosed(false);
     }
@@ -356,6 +446,7 @@ public class QueryListTest {
     private static final class TrackedSource implements CIter<BackendEntry> {
 
         private final BackendEntry entry;
+        private PageState page;
         private int read;
         private int closed;
 
@@ -381,7 +472,7 @@ public class QueryListTest {
 
         @Override
         public Object metadata(String meta, Object... args) {
-            return null;
+            return this.page;
         }
     }
 

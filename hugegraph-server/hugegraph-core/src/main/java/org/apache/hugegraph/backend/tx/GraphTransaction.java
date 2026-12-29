@@ -545,7 +545,8 @@ public class GraphTransaction extends IndexableTransaction {
         QueryList<BackendEntry> queries = this.optimizeQueries(query, super::query);
         LOG.debug("{}", queries);
         return queries.empty() ? QueryResults.empty() :
-               queries.fetchRaw(this.pageSize);
+               queries.fetchRaw(this.pageSize, entry -> query.resultType().isEdge() ?
+                                                        entry.columnsSize() : 1L);
     }
 
     @Override
