@@ -812,14 +812,35 @@ public class VertexCoreTest extends BaseCoreTest {
     @Test
     public void testRawRangeOffsetAndLimit() {
         this.overwriteRangePrefix();
-        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
-        query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
-        query.query(Condition.gte(graph().propertyKey("num").id(), 21));
-        query.offset(3L);
-        query.limit(4L);
-
+        ConditionQuery query = this.rangeWindow(21, 3, 4);
         this.assertRangeIds(this.rawVertexIds(query), 24, 27);
         Assert.assertEquals(3L, query.actualOffset());
+    }
+
+    @Test
+    public void testRawAndValidatedRangeWindowsAfterOverwrite() {
+        this.overwriteRangePrefix();
+        List<Id> prefix = this.rawVertexIds(this.rangeWindow(1, 0, 3));
+        ConditionQuery query = this.rangeWindow(1, 3, 4);
+        List<Id> candidates = this.rawVertexIds(query);
+        Assert.assertEquals(3, prefix.size());
+        Assert.assertEquals(4, candidates.size());
+        Assert.assertEquals(4, new HashSet<>(candidates).size());
+        Assert.assertTrue(Collections.disjoint(prefix, candidates));
+        Assert.assertEquals(3L, query.actualOffset());
+
+        List<Object> matches = new ArrayList<>();
+        graph().vertices(this.rangeWindow(1, 3, 4)).forEachRemaining(vertex -> matches.add(vertex.id()));
+        this.assertRangeIds(matches, 24, 27);
+    }
+
+    private ConditionQuery rangeWindow(int minimum, int offset, int limit) {
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
+        query.query(Condition.gte(graph().propertyKey("num").id(), minimum));
+        query.offset(offset);
+        query.limit(limit);
+        return query;
     }
 
     private void overwriteRangePrefix() {
