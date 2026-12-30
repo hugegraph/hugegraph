@@ -541,6 +541,8 @@ overwrites vertices. A non-paged vertex lookup applies its offset to matches
 that pass the current property check. If ten vertices still match,
 `g.V().has("score", gt(500000)).range(3, 13)` returns seven vertices.
 `skip(3)` without a limit skips the same three matches.
+The server reads the vertices it skips to verify their current values, so
+a large offset can require many reads even when the result set is small.
 
 ### Read-only application checks
 

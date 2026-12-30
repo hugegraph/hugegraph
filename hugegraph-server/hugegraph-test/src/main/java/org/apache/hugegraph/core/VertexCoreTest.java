@@ -214,6 +214,47 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testRawPrimaryKeyWithLargeLimit() {
+        Vertex ann = graph().addVertex(T.label, "person", "name", "Ann", "city", "Paris");
+        this.commitTx();
+
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("person").id());
+        query.query(Condition.eq(graph().propertyKey("name").id(), "Ann"));
+        query.capacity(Query.NO_CAPACITY);
+        query.limit(Query.DEFAULT_CAPACITY + 1L);
+
+        Assert.assertEquals(Collections.singletonList(ann.id()), this.rawVertexIds(query));
+    }
+
+    @Test
+    public void testRawOffsetAcrossLabelAndPrimaryKeyQueries() {
+        graph().addVertex(T.label, "book", "name", "Dune");
+        Vertex javaVertex = graph().addVertex(T.label, "language", "name", "Java");
+        Vertex ann = graph().addVertex(T.label, "person", "name", "Ann", "city", "Paris");
+        this.commitTx();
+
+        Condition book = Condition.eq(HugeKeys.LABEL, graph().vertexLabel("book").id());
+        Condition language = Condition.eq(HugeKeys.LABEL, graph().vertexLabel("language").id());
+        Condition person = Condition.eq(HugeKeys.LABEL, graph().vertexLabel("person").id());
+        Condition name = Condition.eq(graph().propertyKey("name").id(), "Ann");
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.query(book.or(language).or(person.and(name)));
+        query.offset(1L);
+        query.limit(2L);
+
+        Assert.assertEquals(Arrays.asList(javaVertex.id(), ann.id()), this.rawVertexIds(query));
+        Assert.assertEquals(1L, query.actualOffset());
+    }
+
+    private List<Id> rawVertexIds(ConditionQuery query) {
+        List<Id> ids = new ArrayList<>();
+        this.params().graphTransaction().query(query).iterator().forEachRemaining(entry ->
+                ids.add(this.params().serializer().readVertex(graph(), entry).id()));
+        return ids;
+    }
+
+    @Test
     public void testDeleteVertexWithMissingSchemaLabel() throws InterruptedException, ExecutionException {
         HugeGraph graph = graph();
         Vertex vertex = graph.addVertex(T.label, "author", "id", 1, "name", "James");
@@ -764,10 +805,7 @@ public class VertexCoreTest extends BaseCoreTest {
         query.offset(1L);
         query.limit(1L);
 
-        List<Id> ids = new ArrayList<>();
-        this.params().graphTransaction().query(query).iterator().forEachRemaining(entry ->
-                ids.add(this.params().serializer().readVertex(graph(), entry).id()));
-        Assert.assertEquals(Collections.singletonList(bob.id()), ids);
+        Assert.assertEquals(Collections.singletonList(bob.id()), this.rawVertexIds(query));
         Assert.assertEquals(1L, query.actualOffset());
     }
 
@@ -777,14 +815,13 @@ public class VertexCoreTest extends BaseCoreTest {
         ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
         query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
         query.query(Condition.gte(graph().propertyKey("num").id(), 21));
+        List<Id> all = this.rawVertexIds(query.copy());
+        Assert.assertEquals(10, all.size());
+
         query.offset(3L);
         query.limit(4L);
-
-        List<Id> ids = new ArrayList<>();
-        this.params().graphTransaction().query(query).iterator().forEachRemaining(entry -> ids.add(entry.id()));
+        Assert.assertEquals(all.subList(3, 7), this.rawVertexIds(query));
         Assert.assertEquals(3L, query.actualOffset());
-        Assert.assertEquals(4, ids.size());
-        Assert.assertEquals(4, new HashSet<>(ids).size());
     }
 
     private void overwriteRangePrefix() {
