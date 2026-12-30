@@ -19,6 +19,9 @@ on:
       - 'hugegraph-store/hg-store-core/src/main/java/org/apache/hugegraph/store/snapshot/SnapshotHandler.java'
       - 'hugegraph-store/hg-store-dist/src/assembly/descriptor/server-assembly.xml'
       - 'hugegraph-store/hg-store-dist/src/assembly/static/bin/upgrade-graph-id.sh'
+      - 'hugegraph-store/hg-store-dist/src/assembly/static/bin/hugegraph-store-check.sh'
+      - 'hugegraph-store/hg-store-node/src/main/java/org/apache/hugegraph/store/node/GraphIdCheckCommand.java'
+      - 'hugegraph-store/hg-store-test/src/main/java/org/apache/hugegraph/store/core/CoreSuiteTest.java'
       - 'hugegraph-store/hg-store-test/src/main/java/org/apache/hugegraph/store/upgrade/**'
       - 'hugegraph-store/hg-store-test/src/test/graphid-rekey/**'
       - 'hugegraph-store/docs/graphid-*.md'
@@ -82,8 +85,20 @@ jobs:
           tar -xzf hugegraph-store/apache-hugegraph-store-*.tar.gz -C "$work/dist" --strip-components=1
           test -s "$work/dist/PROMPT.md"
           test -s "$work/dist/docs/graphid-offline-upgrade.md"
+          test -s "$work/dist/docs/graphid-upgrade.md"
           tool="$work/dist/bin/upgrade-graph-id.sh"
+          checker="$work/dist/bin/hugegraph-store-check.sh"
           owner=DEFAULT/hugegraph/g
+          # The ordinary guard must refuse this specific legacy source.
+          if "$checker" --check --config "$work/dist/conf" --data-path "$work/storage" >"$work/guard.log" 2>&1; then
+            echo "Unexpectedly accepted an unconverted 1.7 Store"
+            exit 1
+          else
+            status=$?
+          fi
+          cat "$work/guard.log"
+          test "$status" -eq 2
+          grep -F 'Legacy GraphID 0xFFFE' "$work/guard.log"
           "$tool" --check "$owner" "$work/storage" | tee "$work/before.log"
           grep -F 'Ready to stage' "$work/before.log"
           "$tool" --stage "$owner" "$work/storage" | tee "$work/stage.log"
@@ -93,3 +108,5 @@ jobs:
           test ! -e "$work/storage.graphid-1.8/INCOMPLETE"
           "$tool" --check "$owner" "$work/storage.graphid-1.8" | tee "$work/after.log"
           grep -F 'No legacy graph keys found' "$work/after.log"
+          "$checker" --check --config "$work/dist/conf" --data-path "$work/storage.graphid-1.8" | tee "$work/verified.log"
+          grep -Fx 'Inspected 2 databases, 2 latest snapshots, metadata present: true' "$work/verified.log"

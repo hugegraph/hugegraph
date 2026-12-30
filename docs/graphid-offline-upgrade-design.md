@@ -128,9 +128,11 @@ python3 hugegraph-store/hg-store-test/src/test/graphid-rekey/official-17-source.
   ./graphid-17-source
 ```
 
-The workflow checks for legacy rows, stages the complete root and requires
-a clean second check on the output. Application readback, a first write and
-a cold restart require a separate rehearsal on the deployment topology.
+The workflow requires the stock guard to refuse the source for legacy
+records. It stages the complete root, runs both checks on the result and
+verifies that the guard actually inspected two databases and two snapshots.
+Application readback, a first write and a cold restart require a separate
+rehearsal on the deployment topology.
 
 The single-owner rehearsal uses local Server graph registration
 (`usePD=false`) with the HStore backend and a real PD. The Server setting does
