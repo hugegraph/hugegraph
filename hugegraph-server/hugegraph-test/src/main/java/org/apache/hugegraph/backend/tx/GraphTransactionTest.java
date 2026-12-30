@@ -118,6 +118,27 @@ public class GraphTransactionTest {
     }
 
     @Test
+    public void testRangeIndexCleanupAfterDroppingOneQueryLabel() throws Exception {
+        try (RangeFixture fixture = new RangeFixture(false)) {
+            HugeGraph graph = fixture.graph;
+            graph.initSystemInfo();
+            fixture.write(1);
+            fixture.write(5);
+            fixture.query.query(Condition.or(Condition.eq(HugeKeys.LABEL, graph.vertexLabel("other").id()),
+                                             Condition.eq(HugeKeys.LABEL, graph.vertexLabel("row").id())));
+            RemoveLeftIndexJob job = fixture.jobForLeftValue(1);
+            graph.tx().commit();
+            graph.schema().vertexLabel("other").remove();
+            graph.taskScheduler().waitUntilAllTasksCompleted(30);
+
+            Assert.assertTrue(fixture.hasOldEntry());
+            fixture.run(job);
+            Assert.assertFalse(fixture.hasOldEntry());
+            fixture.assertIndexed(5);
+        }
+    }
+
+    @Test
     public void testRangeIndexCleanupKeepsValueOfNextBatch() throws Exception {
         try (RangeFixture fixture = new RangeFixture(true)) {
             fixture.write(1);

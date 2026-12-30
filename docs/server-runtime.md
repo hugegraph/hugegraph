@@ -1188,6 +1188,7 @@ For resource paths, graph aliases and asynchronous Gremlin examples, see
 A query can schedule background cleanup for outdated index entries. If the
 vertex or edge label has been dropped by the time its cleanup starts, the
 worker skips that job and continues with the other labels in the same batch.
+For queries spanning several labels, cleanup still runs for the remaining labels.
 
 ## Rebuild jobs for schema labels
 

@@ -761,12 +761,17 @@ public class GraphIndexTransaction extends AbstractTransaction {
                         "Unsupported index query type: %s",
                         query.resultType()));
             }
+            if (schemaLabel == null) {
+                return Collections.emptyList();
+            }
             schemaLabels = ImmutableList.of(schemaLabel);
             if (schemaLabel instanceof EdgeLabel && ((EdgeLabel) schemaLabel).hasFather()) {
                 // Include the parent in visibility filtering and index matching;
                 // the original query label still filters out sibling edges.
                 EdgeLabel father = schema.getEdgeLabel(((EdgeLabel) schemaLabel).fatherId());
-                schemaLabels = ImmutableList.of(schemaLabel, father);
+                if (father != null) {
+                    schemaLabels = ImmutableList.of(schemaLabel, father);
+                }
             }
         } else {
             // Query doesn't have LABEL condition or it doesn't resolve
