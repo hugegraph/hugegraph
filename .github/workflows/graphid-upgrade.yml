@@ -24,6 +24,7 @@ on:
       - 'hugegraph-store/hg-store-test/src/main/java/org/apache/hugegraph/store/core/CoreSuiteTest.java'
       - 'hugegraph-store/hg-store-test/src/main/java/org/apache/hugegraph/store/upgrade/**'
       - 'hugegraph-store/hg-store-test/src/test/graphid-rekey/**'
+      - 'docs/graphid-upgrade.md'
       - 'hugegraph-store/docs/graphid-*.md'
 permissions:
   contents: read
@@ -56,6 +57,15 @@ jobs:
               result = ElementTree.parse(reports / f"TEST-org.apache.hugegraph.store.upgrade.{suite}.xml").getroot()
               if int(result.attrib["tests"]) == 0 or any(int(result.attrib[k]) for k in ("errors", "failures", "skipped")):
                   raise SystemExit(f"Incomplete {suite}: {result.attrib}")
+      - name: Preserve GraphID test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: graphid-test-reports
+          retention-days: 5
+          path: |
+            hugegraph-store/hg-store-test/target/surefire-reports/*GraphId*Test.xml
+            hugegraph-store/hg-store-test/target/surefire-reports/*GraphId*Test.txt
 
   official-source:
     runs-on: ubuntu-24.04
@@ -72,9 +82,12 @@ jobs:
       - name: Build the Store distribution
         run: mvn -B -ntp -pl hugegraph-struct,hugegraph-store/hg-store-dist -am -Dmaven.javadoc.skip=true package
       - name: Create and verify a cold source with the official 1.7.0 images
+        shell: bash
         run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/graphid-source"
           python3 -u hugegraph-store/hg-store-test/src/test/graphid-rekey/official-17-source.py \
-            "$RUNNER_TEMP/graphid-source"
+            "$RUNNER_TEMP/graphid-source" 2>&1 | tee "$RUNNER_TEMP/graphid-source/fixture.log"
       - name: Stage the cold Store and verify the output with the packaged converter
         shell: bash
         run: |
@@ -99,14 +112,23 @@ jobs:
           cat "$work/guard.log"
           test "$status" -eq 2
           grep -F 'Legacy GraphID 0xFFFE' "$work/guard.log"
-          "$tool" --check "$owner" "$work/storage" | tee "$work/before.log"
+          "$tool" --check "$owner" "$work/storage" 2>&1 | tee "$work/before.log"
           grep -F 'Ready to stage' "$work/before.log"
-          "$tool" --stage "$owner" "$work/storage" | tee "$work/stage.log"
+          "$tool" --stage "$owner" "$work/storage" 2>&1 | tee "$work/stage.log"
           grep -F 'All roots staged' "$work/stage.log"
           test -d "$work/storage/db"
           test -d "$work/storage.graphid-1.8/db"
           test ! -e "$work/storage.graphid-1.8/INCOMPLETE"
-          "$tool" --check "$owner" "$work/storage.graphid-1.8" | tee "$work/after.log"
+          "$tool" --check "$owner" "$work/storage.graphid-1.8" 2>&1 | tee "$work/after.log"
           grep -F 'No legacy graph keys found' "$work/after.log"
-          "$checker" --check --config "$work/dist/conf" --data-path "$work/storage.graphid-1.8" | tee "$work/verified.log"
+          "$checker" --check --config "$work/dist/conf" --data-path "$work/storage.graphid-1.8" 2>&1 | tee "$work/verified.log"
           grep -Fx 'Inspected 2 databases, 2 latest snapshots, metadata present: true' "$work/verified.log"
+      - name: Preserve the synthetic source and offline verification logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: graphid-official-source
+          retention-days: 5
+          path: |
+            ${{ runner.temp }}/graphid-source/evidence/
+            ${{ runner.temp }}/graphid-source/*.log
