@@ -1271,7 +1271,8 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
             partition.getStartKey() == keyStart) {
             log.info("remove partition id :{}, graph:{}", partition.getId(),
                      partition.getGraphName());
-            storeEngine.deletePartition(partitionId, graphName, isLeader);
+            storeEngine.deletePartition(partitionId, graphName, isLeader,
+                                        isAppliedAgain() || isReplayingStartupLog());
         }
 
         // No partition engine present
@@ -1331,15 +1332,19 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
                 });
     }
 
+    private boolean isReplayingStartupLog() {
+        long index = stateMachine.getApplyingIndex();
+        return index > 0 && index <= startupLogEnd;
+    }
+
     private boolean shouldReplayRowDeletion(CleanDataRequest request) {
         if (isAppliedAgain()) {
             return true;
         }
         // An earlier batch can restore rows even when no partition sync preceded it.
         // The startup tail bounds replay, but does not prove metadata was applied.
-        long index = stateMachine.getApplyingIndex();
         int group = getGroupId();
-        if (index <= 0 || index > startupLogEnd || request.getPartitionId() != group ||
+        if (!isReplayingStartupLog() || request.getPartitionId() != group ||
             request.getCleanType() != CleanType.CLEAN_TYPE_EXCLUDE_RANGE) {
             return false;
         }
@@ -1369,8 +1374,8 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
             if (request.isDeletePartition()) {
                 recordReplayedDrop(request.getGraphName());
                 if (shouldReplayRowDeletion(request)) {
-                    storeEngine.getBusinessHandler().deletePartition(request.getGraphName(),
-                                                                     request.getPartitionId());
+                    storeEngine.getBusinessHandler().truncate(request.getGraphName(),
+                                                              request.getPartitionId());
                 }
             }
             partition = new Partition() {{

@@ -488,18 +488,22 @@ public class PartitionManager extends GlobalMetaStore {
         }
     }
 
-    // Only the direct partition RPC's explicit NOT_FOUND proves absence.
     private boolean partitionExistsInPD(String graphName, int partId) throws PDException {
+        return lookupPartitionForRecovery(graphName, partId) != null;
+    }
+
+    // Only the direct partition RPC's explicit NOT_FOUND proves absence.
+    private Partition lookupPartitionForRecovery(String graphName, int partId) throws PDException {
         try {
             Partition pt = pdProvider.getPartitionByIDForRecovery(graphName, partId);
             if (pt == null || pt.getId() != partId || !graphName.equals(pt.getGraphName())) {
                 throw new InvalidShardException("Cannot verify persisted partition " + graphName +
                                                 "-" + partId + " with PD", null);
             }
-            return true;
+            return pt;
         } catch (PDException e) {
             if (e.getErrorCode() == Pdpb.ErrorType.NOT_FOUND_VALUE) {
-                return false;
+                return null;
             }
             throw e;
         }
@@ -609,7 +613,8 @@ public class PartitionManager extends GlobalMetaStore {
         Lock writeLock = readWriteLock.writeLock();
         writeLock.lock();
         try {
-            Partition partition = findPartition(req.getGraphName(), req.getPartitionId());
+            // Raft checkpoints even a no-op. A failed lookup must stop apply before that checkpoint.
+            Partition partition = findPartition(req.getGraphName(), req.getPartitionId(), !notify);
             if (partition == null) {
                 // The graph was dropped after this entry
                 return;
@@ -659,13 +664,22 @@ public class PartitionManager extends GlobalMetaStore {
      * @return
      */
     public Partition findPartition(String graph, Integer partId) {
+        return findPartition(graph, partId, false);
+    }
+
+    private Partition findPartition(String graph, Integer partId, boolean forRaftApply) {
         Partition partition = null;
         if (partitions.containsKey(graph)) {
             partition = partitions.get(graph).get(partId);
         }
 
         if (partition == null) {
-            partition = pdProvider.getPartitionByID(graph, partId);
+            try {
+                partition = forRaftApply ? lookupPartitionForRecovery(graph, partId) :
+                            pdProvider.getPartitionByID(graph, partId);
+            } catch (PDException e) {
+                throw new InvalidShardException("Cannot resolve partition " + graph + "-" + partId, e);
+            }
             if (partition != null) {
                 if (isLocalPartition(partition)) {
 

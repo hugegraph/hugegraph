@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -63,6 +64,7 @@ import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.pd.grpc.pulse.CleanType;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.store.business.BusinessHandler;
+import org.apache.hugegraph.store.business.BusinessHandlerImpl;
 import org.apache.hugegraph.store.business.DataManager;
 import org.apache.hugegraph.store.cmd.request.CleanDataRequest;
 import org.apache.hugegraph.store.cmd.request.UpdatePartitionRequest;
@@ -601,6 +603,64 @@ public class PartitionRecoveryMembershipTest {
     }
 
     @Test
+    public void failedUnmarkedRowReplayStopsApply() throws Exception {
+        assertFailedRowReplay(false, false);
+    }
+
+    @Test
+    public void failedCoveredRowReplayWithResidentMemberStopsApply() throws Exception {
+        assertFailedRowReplay(true, true);
+    }
+
+    @Test
+    public void failedUncoveredRowReplayWithResidentMemberStopsApply() throws Exception {
+        assertFailedRowReplay(true, false);
+    }
+
+    private void assertFailedRowReplay(boolean resident, boolean covered) throws Exception {
+        manager.applyPartition(partition("other"));
+        if (resident) {
+            manager.applyPartition(partition("graph"));
+            replaceEngineField("dataManager", mock(DataManager.class));
+        }
+        PartitionStateMachine machine = new PartitionStateMachine(GROUP, null);
+        PartitionEngine group = groupEngine(machine);
+        setField(group, "startupLogEnd", 7L);
+        byte[] marker = MetadataKeyHelper.getPartitionLogIndexKey();
+        if (covered) {
+            when(wrapper.get(GROUP, marker)).thenReturn(indexBytes(7));
+            group.onPartitionsLoaded(7);
+        }
+        // Exercise the real best-effort wrapper if replay uses it. Fail only the row operation.
+        BusinessHandler handler = mock(BusinessHandlerImpl.class);
+        doCallRealMethod().when(handler).deletePartition("graph", GROUP);
+        doThrow(new IllegalStateException("truncate failed")).doNothing()
+                .when(handler).truncate("graph", GROUP);
+        setField(engine, "businessHandler", handler);
+        CleanDataRequest clean = new CleanDataRequest();
+        clean.setGraphName("graph");
+        clean.setPartitionId(GROUP);
+        clean.setKeyEnd(partition("graph").getEndKey());
+        clean.setCleanType(CleanType.CLEAN_TYPE_EXCLUDE_RANGE);
+        clean.setDeletePartition(true);
+        var operation = RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean);
+        Iterator failed = entry(5, operation);
+        machine.onApply(failed);
+        verify(handler).truncate("graph", GROUP);
+        assertEquals(0, machine.getCommittedIndex());
+        verify(failed).setErrorAndRollback(eq(1L), any());
+        verify(failed, never()).next();
+        // A resident drop saves metadata before the row flush. This is distinct from FSM progress.
+        verify(wrapper, times(resident && !covered ? 1 : 0)).put(eq(GROUP), eq(marker), any());
+        apply(machine, 5, operation);
+        verify(handler, times(2)).truncate("graph", GROUP);
+        verify(handler, never()).truncate("other", GROUP);
+        verify(handler, never()).deletePartition("other", GROUP);
+        verify(pd, never()).delPartition(anyString(), anyInt());
+        assertTrue(group.hasPartition("other"));
+    }
+
+    @Test
     public void testReplayedRangeCleanWithMissingPartitionDoesNotDropRows() throws Exception {
         PartitionStateMachine machine = new PartitionStateMachine(GROUP, null);
         PartitionEngine group = groupEngine(machine);
@@ -613,9 +673,10 @@ public class PartitionRecoveryMembershipTest {
         clean.setKeyEnd(10);
         apply(machine, 5, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean));
         verify(engine.getBusinessHandler(), never()).deletePartition("graph", GROUP);
+        verify(engine.getBusinessHandler(), never()).truncate("graph", GROUP);
         clean.setDeletePartition(true);
         apply(machine, 6, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean));
-        verify(engine.getBusinessHandler()).deletePartition("graph", GROUP);
+        verify(engine.getBusinessHandler()).truncate("graph", GROUP);
         verify(pd, never()).delPartition(anyString(), anyInt());
     }
 
@@ -640,6 +701,7 @@ public class PartitionRecoveryMembershipTest {
         apply(machine, 8, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean));
         verify(wrapper).get(GROUP, key);
         verify(engine.getBusinessHandler(), never()).deletePartition(anyString(), anyInt());
+        verify(engine.getBusinessHandler(), never()).truncate(anyString(), anyInt());
         verify(wrapper, never()).put(eq(GROUP), eq(MetadataKeyHelper.getPartitionLogIndexKey()), any());
     }
 
@@ -683,6 +745,56 @@ public class PartitionRecoveryMembershipTest {
         Field pending = PartitionEngine.class.getDeclaredField("savedBeforeStart");
         pending.setAccessible(true);
         assertTrue(((Map<?, ?>) pending.get(group)).isEmpty());
+    }
+
+    @Test
+    public void unresolvedRangeMemberCannotAdvanceProgress() throws Exception {
+        manager.applyPartition(partition("other"));
+        PartitionStateMachine machine = new PartitionStateMachine(GROUP, null);
+        groupEngine(machine);
+        UpdatePartitionRequest change = new UpdatePartitionRequest();
+        change.setGraphName("graph");
+        change.setPartitionId(GROUP);
+        change.setEndKey(50);
+        var operation = RaftOperation.create(RaftOperation.RAFT_UPDATE_PARTITION, change);
+        when(pd.getPartitionByIDForRecovery("graph", GROUP))
+                .thenThrow(new PDException(Pdpb.ErrorType.PD_UNREACHABLE_VALUE, "RPC failed"))
+                .thenReturn(null)
+                .thenReturn(new Partition(partition("wrong")))
+                .thenReturn(new Partition(partition("graph")));
+        for (int i = 0; i < 3; i++) {
+            Iterator failed = entry(5, operation);
+            machine.onApply(failed);
+            assertEquals(0, machine.getCommittedIndex());
+            verify(failed).setErrorAndRollback(eq(1L), any());
+            verify(wrapper, never()).put(eq(GROUP), eq(MetadataKeyHelper.getPartitionLogIndexKey()), any());
+            assertFalse(manager.hasPartition("graph", GROUP));
+        }
+        apply(machine, 5, operation);
+        assertEquals(50, manager.getPartition("graph", GROUP).getEndKey());
+        verify(wrapper).put(GROUP, MetadataKeyHelper.getPartitionLogIndexKey(), indexBytes(5));
+        apply(machine, 6, operation);
+        verify(pd, times(4)).getPartitionByIDForRecovery("graph", GROUP);
+        verify(pd, never()).getPartitionByID("graph", GROUP);
+        assertTrue(manager.hasPartition("other", GROUP));
+    }
+
+    @Test
+    public void explicitRangeMemberAbsenceAllowsProgressAndRecreation() throws Exception {
+        PartitionStateMachine machine = new PartitionStateMachine(GROUP, null);
+        groupEngine(machine);
+        when(pd.getPartitionByIDForRecovery("graph", GROUP))
+                .thenThrow(new PDException(Pdpb.ErrorType.NOT_FOUND_VALUE, "Graph was dropped"));
+        UpdatePartitionRequest change = new UpdatePartitionRequest();
+        change.setGraphName("graph");
+        change.setPartitionId(GROUP);
+        change.setEndKey(50);
+        apply(machine, 5, RaftOperation.create(RaftOperation.RAFT_UPDATE_PARTITION, change));
+        verify(pd).getPartitionByIDForRecovery("graph", GROUP);
+        verify(wrapper).put(GROUP, MetadataKeyHelper.getPartitionLogIndexKey(), indexBytes(5));
+        assertFalse(manager.hasPartition("graph", GROUP));
+        apply(machine, 6, RaftOperation.create(RaftOperation.SYNC_PARTITION, partition("graph")));
+        assertEquals(partition("graph"), manager.getPartition("graph", GROUP).getProtoObj());
     }
 
     @Test
