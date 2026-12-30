@@ -79,7 +79,7 @@ roots. Put only the full set of stopped Store roots in the array. Keep a
 written mapping from each maintenance mount to its original host and path.
 
 ```bash
-set -euo pipefail
+set -eo pipefail
 owner=DEFAULT/hugegraph/g
 roots=(/mnt/a/storage /mnt/b/storage /mnt/c/storage)
 pd=()
@@ -129,7 +129,7 @@ a trusted channel. Do not edit JSON or round Store IDs in a spreadsheet.
    as described below when needed.
 
    ```bash
-   set -euo pipefail
+   set -eo pipefail
    owner=DEFAULT/hugegraph/g
    pd=()
    bin/upgrade-graph-id.sh --plan "$owner" /work/gid/plan.json /work/gid/{a,b,c}.json "${pd[@]}"
@@ -205,12 +205,16 @@ A genuinely untouched empty group is different. It receives no mapping.
 
 For each staged root require intact `db`, `raft` and `hgstore-metadata`,
 no `INCOMPLETE` marker, success for the complete attempt and the original
-root still present. Run the stock checker at the actual location with
-the effective Store configuration. For example, on each host run
+root still present. For either route, set `root` to each original root
+at its current mount point and use that Store's effective configuration.
 
 ```bash
-bin/hugegraph-store-check.sh --check --config /srv/hg/conf --data-path "$root.graphid-1.8"
+root=/srv/hg/storage
+bin/hugegraph-store-check.sh --check --config /srv/hg/conf --data-path "${root}.graphid-1.8"
 ```
+
+Require exit zero and match the reported DB and snapshot counts against
+the inventory. An empty directory can pass with zero databases.
 
 A clean checker cannot prove ownership, original completeness or a successful
 switch elsewhere. On a nonzero exit, an unexpected result, an interrupted
@@ -225,8 +229,15 @@ and all reports. Never combine attempts or rely on a missing marker alone.
    each volume rename the original root to a dedicated sibling such as
    `storage.1.7`, then rename the staged sibling to the original path.
    Record each rename and sync each volume. The script never performs
-   these moves. Restore mounts to their original hosts. Run the stock
-   checker against every installed path before any service starts.
+   these moves. Restore mounts to their original hosts. Before starting
+   any service, check every installed root with its own configuration.
+   Require exit zero and the same DB and snapshot counts as above.
+
+   ```bash
+   root=/srv/hg/storage
+   bin/hugegraph-store-check.sh --check --config /srv/hg/conf --data-path "$root"
+   ```
+
 2. Start matched 1.8 PDs, Stores, then Servers with the original identities
    and settings. Do not initialize a new graph. Confirm leaders, replicas,
    partition registration and application reads through every Server.
