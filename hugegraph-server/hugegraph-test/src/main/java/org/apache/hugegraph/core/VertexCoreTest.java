@@ -773,7 +773,7 @@ public class VertexCoreTest extends BaseCoreTest {
         this.assertRangeIds(ids, 24, 30);
     }
 
-    private void assertRangeIds(List<Object> ids, int first, int last) {
+    private void assertRangeIds(List<?> ids, int first, int last) {
         Set<Id> expected = new HashSet<>();
         for (int i = first; i <= last; i++) {
             expected.add(IdGenerator.of("event-" + i));
@@ -815,12 +815,10 @@ public class VertexCoreTest extends BaseCoreTest {
         ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
         query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
         query.query(Condition.gte(graph().propertyKey("num").id(), 21));
-        List<Id> all = this.rawVertexIds(query.copy());
-        Assert.assertEquals(10, all.size());
-
         query.offset(3L);
         query.limit(4L);
-        Assert.assertEquals(all.subList(3, 7), this.rawVertexIds(query));
+
+        this.assertRangeIds(this.rawVertexIds(query), 24, 27);
         Assert.assertEquals(3L, query.actualOffset());
     }
 
