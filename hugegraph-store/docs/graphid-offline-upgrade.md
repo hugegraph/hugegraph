@@ -48,8 +48,12 @@ Store IDs, addresses, graph names and topology together.
    request on each Store is `curl -fsS http://127.0.0.1:8520/test/snapshot`.
    It is asynchronous. Check the published snapshot and index on each
    voter and confirm that no temporary snapshot remains. Stop all Stores
-   together, then PD. Preserve a separate complete cold backup of every
-   volume, PD state, configuration and binaries. Keep this backup immutable.
+   together. Verify that every Store JVM has exited before stopping PD
+   and copying data. The 1.7 stop script can time out while the JVM is
+   still shutting down, even after a shutdown message. Check the process
+   and logs and let shutdown finish. Do not force termination.
+   Preserve a separate immutable cold backup of every volume, PD state,
+   configuration and binaries.
 4. Use the Store OS account on Linux, Bash, Java 17 and GNU coreutils.
    Each worker needs the writable parent of its Store directory, on the
    same filesystem. Mount the parent, not the Store directory itself.
@@ -157,6 +161,16 @@ a trusted channel. Do not edit JSON or round Store IDs in a spreadsheet.
    write. Preserve the source and staged roots exclusively until cutover.
    The operator coordinates the whole cluster. There is no distributed
    atomic rename.
+
+## Resolve conflicting registrations first
+
+If the diagnostic reports a partition ID and a record count, stop.
+An absent requested registration with other records can mean the wrong
+graph or partition. A present registration with extra records can mean
+another graph shares the database. Check the original deployment and
+write history. Never remove registrations or use `--pd` to override a
+conflict. The following exception applies only to an empty registration
+list in a populated database.
 
 ## When a populated voter lacks a local registration
 
