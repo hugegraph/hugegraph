@@ -20,6 +20,22 @@ upgraded runtime, client configuration and compatibility checks.
 
 To build without executing tests: `mvn clean package -Dmaven.test.skip=true`
 
+## Running a Commons test
+
+The Commons build sets `skipCommonsTests` to `true` by default. Maven can
+report `BUILD SUCCESS` even when Surefire prints `Tests are skipped.`
+
+Run `StringUtilTest` from the repository root. The last option makes the build
+fail if no test matches the specified name.
+
+```bash
+mvn test -pl hugegraph-commons/hugegraph-common -Dtest=StringUtilTest \
+    -DskipCommonsTests=false -Dsurefire.failIfNoSpecifiedTests=true
+```
+
+To confirm that the tests ran, look for a nonzero `Tests run:` count and
+`Skipped: 0` in Surefire's summary.
+
 ## Swagger UI in the Server distribution
 
 Server distribution assembly requires the pinned Swagger UI assets. For offline
