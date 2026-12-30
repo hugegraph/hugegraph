@@ -544,26 +544,34 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
     }
 
     public void deletePartition(Integer groupId, String graphName, boolean notifyPd) {
+        deletePartition(groupId, graphName, notifyPd, false);
+    }
+
+    void deletePartition(Integer groupId, String graphName, boolean notifyPd, boolean replayClean) {
         log.info("Partition {}-{} deletePartition", graphName, groupId);
         PartitionEngine ptEngine = partitionEngines.get(groupId);
         if (ptEngine == null) {
             return;
         }
-        if (ptEngine.isAppliedAgain()) {
+        boolean covered = ptEngine.isAppliedAgain();
+        if (covered) {
             // A checkpoint can already contain the drop while this follower still has the
             // partition in memory. A graph created again has its own saved partition.
             partitionManager.forgetDroppedPartition(graphName, groupId);
-            businessHandler.deletePartition(graphName, groupId);
-            return;
+        } else {
+            ptEngine.removePartition(graphName);
+            // Deleting the data flushes this RocksDB. After a kill, a flush without the index would
+            // let this drop remove the partition of a graph that was created again.
+            ptEngine.savePartitionLogIndex();
         }
-        ptEngine.removePartition(graphName);
-        // Deleting the data flushes this RocksDB. After a kill, a flush without the index would
-        // let this drop remove the partition of a graph that was created again.
-        ptEngine.savePartitionLogIndex();
-        // Delete data
-        businessHandler.deletePartition(graphName, groupId);
+        if (replayClean) {
+            // The best-effort deletePartition wrapper hides truncate failures from Raft.
+            businessHandler.truncate(graphName, groupId);
+        } else {
+            businessHandler.deletePartition(graphName, groupId);
+        }
         // Notify PD to delete partition data
-        if (notifyPd) {
+        if (!covered && notifyPd) {
             synchronized (this) {
                 partitionManager.deletePartition(graphName, groupId);
             }
