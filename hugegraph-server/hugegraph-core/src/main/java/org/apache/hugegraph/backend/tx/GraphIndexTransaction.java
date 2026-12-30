@@ -761,12 +761,17 @@ public class GraphIndexTransaction extends AbstractTransaction {
                         "Unsupported index query type: %s",
                         query.resultType()));
             }
+            if (schemaLabel == null) {
+                return Collections.emptyList();
+            }
             schemaLabels = ImmutableList.of(schemaLabel);
             if (schemaLabel instanceof EdgeLabel && ((EdgeLabel) schemaLabel).hasFather()) {
                 // Include the parent in visibility filtering and index matching;
                 // the original query label still filters out sibling edges.
                 EdgeLabel father = schema.getEdgeLabel(((EdgeLabel) schemaLabel).fatherId());
-                schemaLabels = ImmutableList.of(schemaLabel, father);
+                if (father != null) {
+                    schemaLabels = ImmutableList.of(schemaLabel, father);
+                }
             }
         } else {
             // Query doesn't have LABEL condition or it doesn't resolve
@@ -1575,11 +1580,15 @@ public class GraphIndexTransaction extends AbstractTransaction {
     private SchemaLabel currentSchemaLabel(SchemaLabel label) {
         // Elements can outlive schema cache eviction. Resolve the current index
         // membership rather than using the schema object retained by an element.
-        ISchemaTransaction schema = this.params().schemaTransaction();
-        SchemaLabel current = label.type() == HugeType.VERTEX_LABEL ?
-                              schema.getVertexLabel(label.id()) : schema.getEdgeLabel(label.id());
+        SchemaLabel current = this.findSchemaLabel(label);
         // Missing schema is represented by an undefined label so orphan records remain removable.
         return current != null ? current : label;
+    }
+
+    private SchemaLabel findSchemaLabel(SchemaLabel label) {
+        ISchemaTransaction schema = this.params().schemaTransaction();
+        return label.type() == HugeType.VERTEX_LABEL ?
+               schema.getVertexLabel(label.id()) : schema.getEdgeLabel(label.id());
     }
 
     private Set<IndexLabel> relatedIndexLabels(HugeElement element) {
@@ -1747,9 +1756,14 @@ public class GraphIndexTransaction extends AbstractTransaction {
 
         @Override
         public Long execute() {
-            this.tx = this.element.schemaLabel().system() ?
+            SchemaLabel label = this.element.schemaLabel();
+            this.tx = label.system() ?
                       this.params().systemTransaction().indexTransaction() :
                       this.params().graphTransaction().indexTransaction();
+            if (this.tx.findSchemaLabel(label) == null) {
+                this.query.removeElementLeftIndex(this.element.id());
+                return 0L;
+            }
             return this.removeIndexLeft(this.query, this.element);
         }
 
