@@ -18,9 +18,11 @@
 package org.apache.hugegraph.backend.page;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
+import java.util.function.ToLongFunction;
 
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.backend.page.IdHolder.BatchIdHolder;
@@ -34,6 +36,7 @@ import org.apache.hugegraph.backend.query.QueryBatch.BatchIterator;
 import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.util.Bytes;
 import org.apache.hugegraph.util.E;
+import org.apache.hugegraph.util.InsertionOrderUtil;
 
 public final class QueryList<R> implements AutoCloseable {
 
@@ -85,6 +88,17 @@ public final class QueryList<R> implements AutoCloseable {
     }
 
     public QueryResults<R> fetch(int pageSize) {
+        return this.fetch(pageSize, null);
+    }
+
+    public QueryResults<R> fetchRaw(int pageSize, ToLongFunction<R> sizeOf) {
+        if (this.parent.noLimitAndOffset() || this.parent.paging()) {
+            return this.fetch(pageSize);
+        }
+        return this.fetch(pageSize, new RawWindow<>(this.parent, sizeOf));
+    }
+
+    private QueryResults<R> fetch(int pageSize, RawWindow<R> raw) {
         assert !this.queries.isEmpty();
         if (this.parent.paging()) {
             @SuppressWarnings("resource") // closed by QueryResults
@@ -96,6 +110,9 @@ public final class QueryList<R> implements AutoCloseable {
         return QueryResults.flatMap(new BatchIterator<FlattenQuery<R>>() {
             @Override
             protected FlattenQuery<R> fetch() {
+                if (raw != null && raw.done()) {
+                    return null;
+                }
                 return source.hasNext() ? source.next() : null;
             }
 
@@ -103,7 +120,7 @@ public final class QueryList<R> implements AutoCloseable {
             protected void closeResources() throws Exception {
                 QueryList.this.close();
             }
-        }, FlattenQuery::iterator);
+        }, query -> query.iterator(raw));
     }
 
     @Override
@@ -148,7 +165,7 @@ public final class QueryList<R> implements AutoCloseable {
          *
          * @return BackendEntry iterator
          */
-        QueryResults<R> iterator();
+        QueryResults<R> iterator(RawWindow<R> raw);
 
         /**
          * For paging situation
@@ -175,9 +192,16 @@ public final class QueryList<R> implements AutoCloseable {
         }
 
         @Override
-        public QueryResults<R> iterator() {
-            // Iterate all
-            return fetcher().apply(this.query);
+        public QueryResults<R> iterator(RawWindow<R> raw) {
+            if (raw == null) {
+                return fetcher().apply(this.query);
+            }
+            Query query = this.query.copy();
+            query.resetActualOffset();
+            query.offset(raw.offset());
+            query.capacity(raw.parent.capacity());
+            query.limit(raw.remaining);
+            return fetcher().apply(query).filter((context, entry) -> raw.accept(entry));
         }
 
         @Override
@@ -227,17 +251,20 @@ public final class QueryList<R> implements AutoCloseable {
         }
 
         @Override
-        public QueryResults<R> iterator() {
+        public QueryResults<R> iterator(RawWindow<R> raw) {
             // Iterate all
             if (this.holders.size() == 1) {
-                return this.each(this.holders.get(0));
+                return this.each(this.holders.get(0), raw);
             }
-            return QueryResults.flatMap(this.holders.iterator(), this::each);
+            return QueryResults.flatMap(this.holders.iterator(), holder -> this.each(holder, raw));
         }
 
-        private QueryResults<R> each(IdHolder holder) {
+        private QueryResults<R> each(IdHolder holder, RawWindow<R> raw) {
             assert !holder.paging();
             Query bindQuery = holder.query();
+            if (raw != null) {
+                return this.rawEntries(holder, raw);
+            }
             this.updateOffsetIfNeeded(bindQuery);
 
             // Iterate by all
@@ -307,14 +334,57 @@ public final class QueryList<R> implements AutoCloseable {
             return String.format("IndexQuery{%s}", this.holders);
         }
 
+        private QueryResults<R> rawEntries(IdHolder holder, RawWindow<R> window) {
+            BatchIterator<Set<Id>> chunks = new BatchIterator<>() {
+
+                private Iterator<Id> pending = holder instanceof FixedIdHolder ?
+                                               holder.all().iterator() : Collections.emptyIterator();
+
+                @Override
+                protected Set<Id> fetch() {
+                    long size = window.nextSize(IndexQuery.this.batchSize);
+                    if (size == 0L) {
+                        return null;
+                    }
+                    while (!this.pending.hasNext()) {
+                        if (!(holder instanceof BatchIdHolder batch) || !batch.hasNext()) {
+                            return null;
+                        }
+                        Set<Id> fetched = batch.fetchNext(null, size).ids();
+                        if (!fetched.isEmpty() && fetched.size() <= size) {
+                            return fetched;
+                        }
+                        this.pending = fetched.iterator();
+                    }
+                    Set<Id> ids = InsertionOrderUtil.newSet();
+                    while (ids.size() < size && this.pending.hasNext()) {
+                        ids.add(this.pending.next());
+                    }
+                    return ids;
+                }
+
+                @Override
+                protected void closeResources() throws Exception {
+                    QueryBatch.closeAll(holder);
+                }
+            };
+            return QueryResults.flatMap(chunks, ids -> {
+                QueryResults<R> entries = this.queryByIndexIds(holder.query(), ids, holder.keepOrder());
+                return entries.filter((context, entry) -> window.accept(entry));
+            });
+        }
+
         private void updateOffsetIfNeeded(Query query) {
             Query parent = parent();
             assert parent instanceof ConditionQuery;
-            OptimizedType optimized = ((ConditionQuery) parent).optimized();
-            if (optimized == OptimizedType.INDEX_FILTER) {
+            ConditionQuery condition = (ConditionQuery) parent;
+            // Merged search results and intersections no longer carry the original index type.
+            boolean filterVertices = parent.offset() > 0L && parent.resultType().isVertex() &&
+                                     parent.aggregate() == null &&
+                                     (condition.hasShardCondition() || condition.hasSearchCondition());
+            if (condition.optimized() == OptimizedType.INDEX_FILTER || filterVertices) {
                 return;
             }
-            // Others sub-query may update parent offset, so copy to this query
             query.copyOffset(parent);
         }
 
@@ -329,6 +399,48 @@ public final class QueryList<R> implements AutoCloseable {
             query.query(ids);
             query.mustSortByInput(inOrder);
             return query;
+        }
+    }
+
+    private static final class RawWindow<R> {
+
+        private final Query parent;
+        private final ToLongFunction<R> sizeOf;
+        private long remaining;
+
+        private RawWindow(Query parent, ToLongFunction<R> sizeOf) {
+            this.parent = parent;
+            this.sizeOf = sizeOf;
+            this.remaining = parent.limit();
+        }
+
+        private boolean done() {
+            return this.remaining <= 0L;
+        }
+
+        private long offset() {
+            return Math.max(0L, this.parent.offset() - this.parent.actualOffset());
+        }
+
+        private long nextSize(long batchSize) {
+            if (this.done()) {
+                return 0L;
+            }
+            // An entry can group several edges, so never fetch across the offset boundary.
+            long skip = this.offset();
+            return Math.min(batchSize, skip > 0L ? skip : this.remaining);
+        }
+
+        private boolean accept(R entry) {
+            long count = this.sizeOf.applyAsLong(entry);
+            if (this.offset() > 0L) {
+                this.parent.goOffset(count);
+                return false;
+            }
+            if (this.remaining != Query.NO_LIMIT) {
+                this.remaining -= count;
+            }
+            return true;
         }
     }
 

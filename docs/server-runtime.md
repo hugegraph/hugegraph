@@ -431,6 +431,20 @@ without a preceding REST graph query, and subsequent REST queries must remain us
 Gremlin scripts still cannot read restricted system properties such as `java.version`
 or disable the security manager.
 
+### Limits on SHARD and SEARCH vertex queries
+
+After a repeated import, some index entries can refer to vertices whose
+values have changed. For a SHARD lookup on `(tag, num)`, both
+`g.V().has("tag", "violet").limit(10)` and the same query with
+`has("num", P.gte(1))` count vertices that still match. A single-word
+SEARCH lookup with `ConditionP.textContains("violet")` follows the same
+rule. If ten vertices match, `range(3, 13)` skips three matches and returns
+seven. A vertex that matches under both its old and new SHARD keys counts
+once. When a second index filters the results, the offset still counts
+matching vertices. These examples use no explicit paging or aggregation.
+The query capacity bounds each continuation page. The total number of
+index entries examined can exceed the capacity when many entries are stale.
+
 ### Property-query index coverage
 
 For type-compatible values, a global property-index query such as

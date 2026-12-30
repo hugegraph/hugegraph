@@ -71,7 +71,6 @@ import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.SchemaLabel;
-import org.apache.hugegraph.structure.BaseProperty;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.structure.HugeProperty;
@@ -470,9 +469,19 @@ public class GraphIndexTransaction extends AbstractTransaction {
     private IdHolderList doSearchIndex(ConditionQuery query,
                                        MatchedIndex index) {
         query = this.constructSearchQuery(query, index);
-        // Sorted by matched count
-        IdHolderList holders = new SortByCountIdHolderList(query.paging());
         List<ConditionQuery> flatten = ConditionQueryFlatten.flatten(query);
+        // One word has no competing scores. Merging it eagerly would close the cursor at the ID limit.
+        if (flatten.size() == 1 && index.indexLabels().size() == 1 &&
+            query.resultType().isVertex() && !query.paging() &&
+            !query.noLimitAndOffset() && query.rootOriginQuery().aggregate() == null) {
+            IndexQueries queries = constructIndexQueries(flatten.get(0), index);
+            Map.Entry<IndexLabel, ConditionQuery> term = queries.one();
+            IdHolderList holders = new IdHolderList(false);
+            holders.add(this.doIndexQueryBatch(term.getKey(), term.getValue(), true));
+            return holders;
+        }
+
+        IdHolderList holders = new SortByCountIdHolderList(query.paging());
         try {
             for (ConditionQuery q : flatten) {
                 if (!q.noLimit() && flatten.size() > 1) {
@@ -482,7 +491,6 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 IndexQueries queries = constructIndexQueries(q, index);
                 assert !query.paging() || queries.size() <= 1;
                 IdHolder holder = this.doSingleOrJointIndex(queries);
-                // NOTE: ids will be merged into one IdHolder if not in paging
                 holders.add(holder);
             }
             return holders;
@@ -612,7 +620,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
     @Watched(prefix = "index")
     private IdHolder doIndexQuery(IndexLabel indexLabel, ConditionQuery query) {
         if (!query.paging()) {
-            return this.doIndexQueryBatch(indexLabel, query);
+            return this.doIndexQueryBatch(indexLabel, query, false);
         } else {
             return new PagingIdHolder(query, q -> {
                 return this.doIndexQueryOnce(indexLabel, q);
@@ -634,12 +642,16 @@ public class GraphIndexTransaction extends AbstractTransaction {
 
     @Watched(prefix = "index")
     private IdHolder doIndexQueryBatch(IndexLabel indexLabel,
-                                       ConditionQuery query) {
-        boolean keepOrder = this.keepBackendIndexOrder(indexLabel, query);
-        // The limit is for results, an old index entry doesn't lead to one.
-        // An aggregate doesn't stop at the limit itself, so it can't read on.
-        boolean readOn = !query.noLimit() && indexLabel.indexType().isRange() &&
-                         query.rootOriginQuery().aggregate() == null;
+                                       ConditionQuery query, boolean singleWord) {
+        boolean keepOrder = singleWord || this.keepBackendIndexOrder(indexLabel, query);
+        Query root = query.rootOriginQuery();
+        boolean shard = query.resultType().isShardIndex() && root.resultType().isVertex();
+        // Aggregates rely on the backend limit and cannot stop a continuation.
+        boolean readOn = !query.noLimit() && root.aggregate() == null &&
+                         (indexLabel.indexType().isRange() || shard || singleWord);
+        if (shard && root.aggregate() == null && root instanceof ConditionQuery condition) {
+            condition.shard(true);
+        }
         if (readOn && !this.storeFeatures().supportsQueryByPage()) {
             query.limit(Query.NO_LIMIT);
             readOn = false;
@@ -935,8 +947,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 if (key instanceof Id && indexFields.contains(key)) {
                     // This is an index field of search index
                     Id field = (Id) key;
-                    BaseProperty<?> property = element.getProperty(field);
-                    String propValue = IndexBuilder.propertyValueToString(property.value());
+                    Object propValue = element.getPropertyValue(field);
                     String fieldValue = (String) query.userpropValue(field);
                     if (this.matchSearchIndexWords(propValue, fieldValue)) {
                         continue;
@@ -953,8 +964,9 @@ public class GraphIndexTransaction extends AbstractTransaction {
         return newQuery;
     }
 
-    private boolean matchSearchIndexWords(String propValue, String fieldValue) {
-        return IndexBuilder.searchPredicate(this.params().analyzer(), fieldValue).test(propValue);
+    private boolean matchSearchIndexWords(Object propValue, String fieldValue) {
+        return propValue != null &&
+               IndexBuilder.searchPredicate(this.params().analyzer(), fieldValue).test(propValue);
     }
 
     private Set<String> segmentWords(String text) {
@@ -1899,7 +1911,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 if (il.indexType().isSearch()) {
                     Id field = il.indexField();
                     String cond = deletion.getPropertyValue(field);
-                    String actual = element.getPropertyValue(field);
+                    Object actual = element.getPropertyValue(field);
                     if (this.tx.matchSearchIndexWords(actual, cond)) {
                         /*
                          * If query by two search index, one is correct but

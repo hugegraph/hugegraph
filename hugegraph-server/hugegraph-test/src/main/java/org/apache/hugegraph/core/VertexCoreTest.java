@@ -33,6 +33,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -77,6 +78,7 @@ import org.apache.hugegraph.traversal.optimize.TraversalUtil;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.GraphReadMode;
 import org.apache.hugegraph.type.define.HugeKeys;
+import org.apache.hugegraph.type.define.IndexType;
 import org.apache.hugegraph.type.define.WriteType;
 import org.apache.hugegraph.util.Blob;
 import org.apache.hugegraph.util.CollectionUtil;
@@ -211,6 +213,47 @@ public class VertexCoreTest extends BaseCoreTest {
               .secondary().by("cpu", "ram", "band")
               .ifNotExist()
               .create();
+    }
+
+    @Test
+    public void testRawPrimaryKeyWithLargeLimit() {
+        Vertex ann = graph().addVertex(T.label, "person", "name", "Ann", "city", "Paris");
+        this.commitTx();
+
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("person").id());
+        query.query(Condition.eq(graph().propertyKey("name").id(), "Ann"));
+        query.capacity(Query.NO_CAPACITY);
+        query.limit(Query.DEFAULT_CAPACITY + 1L);
+
+        Assert.assertEquals(Collections.singletonList(ann.id()), this.rawVertexIds(query));
+    }
+
+    @Test
+    public void testRawOffsetAcrossLabelAndPrimaryKeyQueries() {
+        graph().addVertex(T.label, "book", "name", "Dune");
+        Vertex javaVertex = graph().addVertex(T.label, "language", "name", "Java");
+        Vertex ann = graph().addVertex(T.label, "person", "name", "Ann", "city", "Paris");
+        this.commitTx();
+
+        Condition book = Condition.eq(HugeKeys.LABEL, graph().vertexLabel("book").id());
+        Condition language = Condition.eq(HugeKeys.LABEL, graph().vertexLabel("language").id());
+        Condition person = Condition.eq(HugeKeys.LABEL, graph().vertexLabel("person").id());
+        Condition name = Condition.eq(graph().propertyKey("name").id(), "Ann");
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.query(book.or(language).or(person.and(name)));
+        query.offset(1L);
+        query.limit(2L);
+
+        Assert.assertEquals(Arrays.asList(javaVertex.id(), ann.id()), this.rawVertexIds(query));
+        Assert.assertEquals(1L, query.actualOffset());
+    }
+
+    private List<Id> rawVertexIds(ConditionQuery query) {
+        List<Id> ids = new ArrayList<>();
+        this.params().graphTransaction().query(query).iterator().forEachRemaining(entry ->
+                ids.add(this.params().serializer().readVertex(graph(), entry).id()));
+        return ids;
     }
 
     @Test
@@ -6184,6 +6227,200 @@ public class VertexCoreTest extends BaseCoreTest {
                    .has("age", P.between(10, 30))
                    .toList();
         });
+    }
+
+    @Test
+    public void testShardLimitAfterOverwrite() {
+        this.initOverwrittenTags(IndexType.SHARD, false);
+        this.assertCurrentTags(graph().traversal().V().hasLabel("event").has("tag", "violet")
+                                     .has("num", P.gte(1)).limit(10).toList(), 10);
+    }
+
+    @Test
+    public void testShardPrefixOffsetAfterOverwrite() {
+        this.initOverwrittenTags(IndexType.SHARD, false);
+        this.assertCurrentTags(graph().traversal().V().hasLabel("event").has("tag", "violet")
+                                     .range(3, 13).toList(), 7);
+    }
+
+    @Test
+    public void testShardLimitCountsEachVertexOnceAcrossBatches() {
+        this.assertShardVertexWindow(0, 31, 10);
+    }
+
+    @Test
+    public void testShardSkipAfterOverwrite() {
+        this.assertShardVertexWindow(3, -1, 7);
+    }
+
+    @Test
+    public void testShardWithoutLimitAfterOverwrite() {
+        this.assertShardVertexWindow(0, -1, 10);
+    }
+
+    private void assertShardVertexWindow(int low, int high, int expected) {
+        this.initOverwrittenTags(IndexType.SHARD, false);
+        for (long id = 21; id <= 30; id++) {
+            graph().addVertex(T.label, "event", T.id, id, "kind", 3, "tag", "violet", "num", (int) id + 100);
+        }
+        this.commitTx();
+
+        GraphTransaction tx = this.params().graphTransaction();
+        int previous = Whitebox.getInternalState(tx, "batchSize");
+        try {
+            Whitebox.setInternalState(tx, "batchSize", 4);
+            GraphTraversal<Vertex, Vertex> vertices = graph().traversal().V().hasLabel("event")
+                                                               .has("tag", "violet").has("num", P.gte(1));
+            if (low > 0 || high >= 0) {
+                vertices.range(low, high);
+            }
+            List<Object> ids = vertices.id().toList();
+            Assert.assertEquals(expected, ids.size());
+            Assert.assertEquals(expected, new HashSet<>(ids).size());
+        } finally {
+            Whitebox.setInternalState(tx, "batchSize", previous);
+        }
+    }
+
+    @Test
+    public void testShardLimitAtQueryCapacityAfterOverwrite() {
+        this.initOverwrittenTags(IndexType.SHARD, false);
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
+        query.query(Condition.eq(graph().propertyKey("tag").id(), "violet"));
+        query.limit(10L);
+        query.capacity(10L);
+
+        List<Vertex> matches = new ArrayList<>();
+        graph().vertices(query).forEachRemaining(matches::add);
+        this.assertCurrentTags(matches, 10);
+    }
+
+    @Test
+    public void testSearchLimitAfterOverwrite() {
+        this.initOverwrittenTags(IndexType.SEARCH, false);
+        this.assertCurrentTags(graph().traversal().V().hasLabel("event")
+                                     .has("tag", ConditionP.textContains("violet")).limit(10).toList(), 10);
+    }
+
+    @Test
+    public void testSearchLimitAfterRemovingNullableProperty() throws TimeoutException {
+        this.initOverwrittenTags(IndexType.SEARCH, false);
+        for (long id = 21; id <= 25; id++) {
+            graph().addVertex(T.label, "event", T.id, id, "kind", 3, "num", (int) id);
+        }
+        this.commitTx();
+
+        this.assertCurrentTags(graph().traversal().V().hasLabel("event")
+                                     .has("tag", ConditionP.textContains("violet")).limit(30).toList(), 5);
+        this.commitTx();
+        graph().taskScheduler().waitUntilAllTasksCompleted(30);
+
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
+        query.query(Condition.textContains(graph().propertyKey("tag").id(), "violet"));
+        Assert.assertEquals(5L, IteratorUtils.count(this.params().graphTransaction().query(query).iterator()));
+    }
+
+    @Test
+    public void testSearchOffsetAfterOverwrite() {
+        this.initOverwrittenTags(IndexType.SEARCH, false);
+        this.assertCurrentTags(graph().traversal().V().hasLabel("event")
+                                     .has("tag", ConditionP.textContains("violet")).range(3, 13).toList(), 7);
+    }
+
+    @Test
+    public void testShardIntersectionOffsetAfterOverwrite() {
+        this.assertIntersectionOffset(IndexType.SHARD);
+    }
+
+    @Test
+    public void testSearchIntersectionOffsetAfterOverwrite() {
+        this.assertIntersectionOffset(IndexType.SEARCH);
+    }
+
+    private void assertIntersectionOffset(IndexType type) {
+        this.initOverwrittenTags(type, true);
+        GraphTransaction tx = this.params().graphTransaction();
+        String threshold = "indexTx.indexIntersectThresh";
+        int previous = Whitebox.getInternalState(tx, threshold);
+        try {
+            // Both 30-ID sets must fit below the cutoff for falling back to a single index.
+            Whitebox.setInternalState(tx, threshold, 31);
+            GraphTraversal<Vertex, Vertex> query = graph().traversal().V().hasLabel("event");
+            if (type == IndexType.SEARCH) {
+                query.has("tag", ConditionP.textContains("violet"));
+            } else {
+                query.has("tag", "violet");
+            }
+            this.assertCurrentTags(query.has("kind", 3).range(3, 13).toList(), 7);
+        } finally {
+            Whitebox.setInternalState(tx, threshold, previous);
+        }
+    }
+
+    @Test
+    public void testRawShardOffsetAndLimit() {
+        this.assertRawVertexWindow(IndexType.SHARD);
+    }
+
+    @Test
+    public void testRawSearchOffsetAndLimit() {
+        this.assertRawVertexWindow(IndexType.SEARCH);
+    }
+
+    private void assertRawVertexWindow(IndexType type) {
+        this.initOverwrittenTags(type, false);
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("event").id());
+        Id tag = graph().propertyKey("tag").id();
+        query.query(type == IndexType.SEARCH ? Condition.textContains(tag, "orange") :
+                    Condition.eq(tag, "orange"));
+        query.offset(3L);
+        query.limit(4L);
+
+        List<Id> ids = this.rawVertexIds(query);
+        Assert.assertEquals(4, ids.size());
+        Assert.assertEquals(ImmutableSet.of(IdGenerator.of(4L), IdGenerator.of(5L),
+                                            IdGenerator.of(6L), IdGenerator.of(7L)),
+                            new HashSet<>(ids));
+        Assert.assertEquals(3L, query.actualOffset());
+    }
+
+    private void initOverwrittenTags(IndexType type, boolean joint) {
+        SchemaManager schema = graph().schema();
+        schema.propertyKey("tag").asText().create();
+        schema.propertyKey("num").asInt().create();
+        schema.propertyKey("kind").asInt().create();
+        schema.vertexLabel("event").useCustomizeNumberId().properties("tag", "num", "kind")
+              .nullableKeys("tag").create();
+        if (joint) {
+            schema.indexLabel("eventByKind").onV("event").by("kind").secondary().rebuild(false).create();
+        }
+        if (type == IndexType.SEARCH) {
+            schema.indexLabel("eventByTag").onV("event").by("tag").search().rebuild(false).create();
+        } else {
+            schema.indexLabel("eventByTagNum").onV("event").by("tag", "num").shard().rebuild(false).create();
+        }
+        for (long id = 1; id <= 30; id++) {
+            graph().addVertex(T.label, "event", T.id, id, "kind", 3, "tag", "violet", "num", (int) id);
+        }
+        this.commitTx();
+        for (long id = 1; id <= 20; id++) {
+            graph().addVertex(T.label, "event", T.id, id, "kind", 3, "tag", "orange", "num", (int) id);
+        }
+        this.commitTx();
+    }
+
+    private void assertCurrentTags(List<Vertex> matches, int expected) {
+        Assert.assertEquals(expected, matches.size());
+        Assert.assertEquals(expected, new HashSet<>(matches).size());
+        for (Vertex match : matches) {
+            Assert.assertEquals("violet", match.value("tag"));
+            int num = match.value("num");
+            Assert.assertTrue(num > 20 && num <= 30);
+            Assert.assertEquals(IdGenerator.of((long) num), match.id());
+        }
     }
 
     @Test
