@@ -174,7 +174,8 @@ procedure. Keep the original backup immutable. Before starting a backup copy,
 independently verify its snapshot and Raft boundary. Stop if a data tail or
 unknown history could cause replay. Use an isolated environment with no
 access to the original paths or PD and Store endpoints. Pending deletions
-can refer to original paths. Verify the source with fresh requests.
+can refer to original paths. Before exporting, compare fresh source reads
+with the independent baseline, including counts, IDs and property values.
 
 ## Logical migration with existing HugeGraph Tools
 
@@ -209,19 +210,37 @@ VERIFY_LOG=/srv/upgrade/verify-log-attempt-1
 bin/hugegraph --url "$SOURCE_URL" --graph "$GRAPH" backup \
   --directory "$BACKUP" --log "$BACKUP_LOG" --huge-types all \
   --format json --compress false --thread-num 1
+```
 
-# Verify the source export and failure logs before continuing (see below).
+**Before setting `RESTORING`**, preserve and inspect the backup logs as
+described below. Compare the files readable by the restore process with the
+entire export inventory. Check vertex and edge counts against independent
+records, including expected zeros. Stop on any discrepancy. A failed restore
+does not roll back committed writes.
+
+After these checks, in the same shell, set the empty target's graph mode.
+Stop if either command fails or restore reports a failed file or task.
+
+```bash
 bin/hugegraph --url "$TARGET_URL" --graph "$GRAPH" graph-mode-set \
-  --graph-mode RESTORING
-
+  --graph-mode RESTORING &&
 bin/hugegraph --url "$TARGET_URL" --graph "$GRAPH" restore \
   --directory "$BACKUP" --log "$RESTORE_LOG" --huge-types all --thread-num 1
+```
 
+Check the restore output even on exit zero. Only then export the target
+for comparison.
+
+```bash
 bin/hugegraph --url "$TARGET_URL" --graph "$GRAPH" backup \
   --directory "$VERIFY_BACKUP" --log "$VERIFY_LOG" --huge-types all \
   --format json --compress false --thread-num 1
+```
 
-# Only after complete comparison, query checks and restart verification:
+Complete the data comparison, application queries and restart verification
+below before returning the graph to normal mode.
+
+```bash
 bin/hugegraph --url "$TARGET_URL" --graph "$GRAPH" graph-mode-set \
   --graph-mode NONE
 ```

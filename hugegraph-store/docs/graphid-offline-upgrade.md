@@ -263,4 +263,7 @@ and all reports. Never combine attempts or rely on a missing marker alone.
    cannot undo a persisted ID allocation.
 4. When this procedure cannot be used, consider a logical migration only
    if an independently trusted source is complete and ownership is known.
-   An export cannot recreate overwritten or already invisible records.
+   Never boot a copy whose replay could repeat a write. Check the files
+   visible to the restore process against the export inventory before
+   changing the target graph mode. See `docs/graphid-upgrade.md` in the
+   Store distribution. An export cannot recreate lost or invisible records.
