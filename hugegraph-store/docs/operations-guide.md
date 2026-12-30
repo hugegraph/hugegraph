@@ -470,9 +470,13 @@ the target partition.
 
 1. Take a [full cold backup](#full-store-member-backup). Verify that an
    isolated restore can read known data in the affected partition.
-2. With the target Store running, use `GET /v1/partition/{id}` to confirm
-   that it hosts the partition. Verify the numeric graph ID separately.
-3. Send `GET /fix/delete_graph_id/{partition}/{graph_id}` to that Store.
+2. On the PD leader, use `GET /v1/shardGroups` to check that the target
+   Store ID belongs to the partition's shard group. Verify the numeric
+   graph ID separately. Stop if either is uncertain. An invalid mapping can
+   cause the Store's `GET /v1/partition/{id}` metrics lookup to fail even
+   when the partition is present.
+3. With the target Store running, send
+   `GET /fix/delete_graph_id/{partition}/{graph_id}` to that Store.
    Use the partition ID for `{partition}` and the numeric graph ID for
    `{graph_id}`.
 4. Check for `OK` and verify the result against the local data before
