@@ -254,13 +254,24 @@ and all reports. Never combine attempts or rely on a missing marker alone.
    rehearsal copy check a first write, new snapshots, a complete cold restart,
    and all old and new records. Verify remote snapshot installation separately
    where required. Open traffic only after acceptance.
-3. If a move fails before startup, leave untouched paths alone. Reverse
-   recorded moves only, setting staged roots aside before returning the
-   originals. If any new process has started, restore the complete matching
-   cold backup, including PD and all original Stores, configuration and
-   binaries. Verify the baseline before reopening. After new writes,
-   reconciling those writes is a separate decision. A binary downgrade
-   cannot undo a persisted ID allocation.
+3. On any failure keep traffic fenced. The rollback depends on whether
+   any 1.8 process has started.
+
+   - Before the first rename, leave all originals in place.
+   - After **some or all** renames but before startup, including a failed
+     installed-root check, keep every service stopped. Reverse only this
+     attempt's recorded moves, in reverse order. Move each activated root
+     to a fresh quarantine path before restoring its matching `storage.1.7`
+     to `storage`. Leave untouched volumes alone. If any path or backup is
+     uncertain, restore the complete matching cold backup.
+   - After any 1.8 process starts, stop the new services. Restore the full
+     cold backup including PD, all Stores, configuration and binaries.
+     Reconcile any new writes separately. A binary downgrade cannot undo
+     a persisted ID allocation.
+
+   Verify the complete original inventory and baseline before reopening
+   traffic.
+
 4. When this procedure cannot be used, consider a logical migration only
    if an independently trusted source is complete and ownership is known.
    Never boot a copy whose replay could repeat a write. Check the files
