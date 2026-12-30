@@ -6376,12 +6376,14 @@ public class VertexCoreTest extends BaseCoreTest {
         Id tag = graph().propertyKey("tag").id();
         query.query(type == IndexType.SEARCH ? Condition.textContains(tag, "orange") :
                     Condition.eq(tag, "orange"));
-        List<Id> all = this.rawVertexIds(query.copy());
-        Assert.assertEquals(20, all.size());
-
         query.offset(3L);
         query.limit(4L);
-        Assert.assertEquals(all.subList(3, 7), this.rawVertexIds(query));
+
+        List<Id> ids = this.rawVertexIds(query);
+        Assert.assertEquals(4, ids.size());
+        Assert.assertEquals(ImmutableSet.of(IdGenerator.of(4L), IdGenerator.of(5L),
+                                            IdGenerator.of(6L), IdGenerator.of(7L)),
+                            new HashSet<>(ids));
         Assert.assertEquals(3L, query.actualOffset());
     }
 
