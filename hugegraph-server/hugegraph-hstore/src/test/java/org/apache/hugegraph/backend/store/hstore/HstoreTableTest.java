@@ -119,6 +119,20 @@ public class HstoreTableTest {
     }
 
     @Test
+    public void testRangeScanWithOffsetOnlyOnVertexQuery() {
+        ConditionQuery vertices = new ConditionQuery(HugeType.VERTEX);
+        ConditionQuery index = new ConditionQuery(HugeType.RANGE_INT_INDEX, vertices);
+        IdRangeQuery scan = rangeIndexQuery();
+        scan.setOriginQuery(index);
+        Assert.assertFalse(HstoreTable.shouldUseOrderedRangeScan(scan));
+
+        vertices.offset(3L);
+        Assert.assertTrue(scan.noLimitAndOffset());
+        Assert.assertTrue(HstoreTable.shouldUseOrderedRangeScan(scan));
+        Assert.assertEquals(HgStoreClientConst.NO_LIMIT, HstoreTable.rangeScanBudget(scan));
+    }
+
+    @Test
     public void testOrderedRangeScanIsScopedToOrderSensitiveIndexes() {
         IdRangeQuery query = rangeIndexQuery();
         Assert.assertFalse(HstoreTable.shouldUseOrderedRangeScan(query));

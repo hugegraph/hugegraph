@@ -534,6 +534,16 @@ its bulk. It is not replaced by a single backend count. For example, with three
 vertices, `g.V().V().count()` returns `9L`, while `g.V().count()` returns `3L` and
 remains eligible for count optimization.
 
+### Vertex offsets after a range index overwrite
+
+A range index can still contain entries for previous values after an import
+overwrites vertices. A non-paged vertex lookup applies its offset to matches
+that pass the current property check. If ten vertices still match,
+`g.V().has("score", gt(500000)).range(3, 13)` returns seven vertices.
+`skip(3)` without a limit skips the same three matches.
+The server reads the vertices it skips to verify their current values, so
+a large offset can require many reads even when the result set is small.
+
 ### Read-only application checks
 
 Run these against an existing graph, replacing the label, keys and values with ones

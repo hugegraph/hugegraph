@@ -629,7 +629,8 @@ public class GraphIndexTransaction extends AbstractTransaction {
     static boolean keepBackendIndexOrder(boolean hstore, IndexType indexType,
                                          ConditionQuery query) {
         return hstore && indexType.isRange() &&
-               (query.paging() || !query.noLimitAndOffset());
+               (query.paging() || !query.noLimitAndOffset() ||
+                query.rootOriginQuery().offset() > 0L);
     }
 
     @Watched(prefix = "index")

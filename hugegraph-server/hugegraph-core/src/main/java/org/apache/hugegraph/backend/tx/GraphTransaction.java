@@ -545,7 +545,8 @@ public class GraphTransaction extends IndexableTransaction {
         QueryList<BackendEntry> queries = this.optimizeQueries(query, super::query);
         LOG.debug("{}", queries);
         return queries.empty() ? QueryResults.empty() :
-               queries.fetch(this.pageSize);
+               queries.fetchRaw(this.pageSize, entry -> query.resultType().isEdge() ?
+                                                        entry.columnsSize() : 1L);
     }
 
     @Override
@@ -1525,8 +1526,8 @@ public class GraphTransaction extends IndexableTransaction {
 
         try {
             boolean supportIn = this.storeFeatures().supportsQueryWithInCondition();
-            for (ConditionQuery cq : ConditionQueryFlatten.flatten(
-                    (ConditionQuery) query, supportIn)) {
+            List<ConditionQuery> branches = ConditionQueryFlatten.flatten((ConditionQuery) query, supportIn);
+            for (ConditionQuery cq : branches) {
                 // Optimize by sysprop
                 Query q = this.optimizeQuery(cq);
                 /*
@@ -1535,6 +1536,10 @@ public class GraphTransaction extends IndexableTransaction {
                  * 2.index-query result(ids after optimization), which may be empty.
                  */
                 if (q == null) {
+                    if (branches.size() > 1 && cq.allSysprop()) {
+                        // Label indexes open eagerly. Only the shared result window can skip across branches.
+                        cq.offset(0L);
+                    }
                     queries.add(this.indexQuery(cq), this.batchSize);
                 } else if (!q.empty()) {
                     queries.add(q);

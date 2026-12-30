@@ -59,6 +59,21 @@ import org.mockito.Mockito;
 public class GraphIndexTransactionTest {
 
     @Test
+    public void testKeepRangeOrderWithOffsetOnlyOnVertexQuery() {
+        ConditionQuery vertices = new ConditionQuery(HugeType.VERTEX);
+        ConditionQuery index = new ConditionQuery(HugeType.RANGE_INT_INDEX, vertices);
+        vertices.offset(3L);
+
+        Assert.assertTrue(index.noLimitAndOffset());
+        Assert.assertTrue(GraphIndexTransaction.keepBackendIndexOrder(
+                true, IndexType.RANGE_INT, index));
+        Assert.assertFalse(GraphIndexTransaction.keepBackendIndexOrder(
+                false, IndexType.RANGE_INT, index));
+        Assert.assertFalse(GraphIndexTransaction.keepBackendIndexOrder(
+                true, IndexType.SECONDARY, index));
+    }
+
+    @Test
     public void testKeepBackendIndexOrderOnlyForOrderedHstoreRangeQuery() {
         ConditionQuery query = new ConditionQuery(HugeType.RANGE_INT_INDEX);
 
