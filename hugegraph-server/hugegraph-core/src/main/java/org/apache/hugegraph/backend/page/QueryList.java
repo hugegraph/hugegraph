@@ -199,6 +199,7 @@ public final class QueryList<R> implements AutoCloseable {
             Query query = this.query.copy();
             query.resetActualOffset();
             query.offset(raw.offset());
+            query.capacity(raw.parent.capacity());
             query.limit(raw.remaining);
             return fetcher().apply(query).filter((context, entry) -> raw.accept(entry));
         }
@@ -417,7 +418,7 @@ public final class QueryList<R> implements AutoCloseable {
         }
 
         private long offset() {
-            return this.parent.offset() - this.parent.actualOffset();
+            return Math.max(0L, this.parent.offset() - this.parent.actualOffset());
         }
 
         private long nextSize(long batchSize) {
