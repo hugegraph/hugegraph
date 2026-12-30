@@ -229,8 +229,17 @@ and all reports. Never combine attempts or rely on a missing marker alone.
    each volume rename the original root to a dedicated sibling such as
    `storage.1.7`, then rename the staged sibling to the original path.
    Record each rename and sync each volume. The script never performs
-   these moves. Restore mounts to their original hosts. Before starting
-   any service, check every installed root with its own configuration.
+   these moves. With all volumes together, repeat the following check on
+   the complete switched set before unmounting. Require exit zero and
+   `No legacy graph keys found. Nothing staged.`
+
+   ```bash
+   bin/upgrade-graph-id.sh --check "$owner" "${roots[@]}" "${pd[@]}"
+   ```
+
+   For separate hosts retain all verified receipts. Never substitute one
+   voter for the entire cluster. On both routes restore the original mounts.
+   Before starting any service, check every installed root with its own configuration.
    Require exit zero and the same DB and snapshot counts as above.
 
    ```bash
