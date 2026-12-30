@@ -141,6 +141,23 @@ public class SharedQueryTest {
     }
 
     @Test
+    public void testRewrittenFilterSeesIndexValuesRecordedAfterCopy() {
+        Id key = IdGenerator.of(10L);
+        Id id = IdGenerator.of(123L);
+        BaseVertex vertex = vertexWithAge(id, key, 25);
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.query(Condition.gte(key, 0));
+        ConditionQuery rewritten = query.copy();
+        rewritten.registerResultsFilter(element -> rewritten.test(element, null));
+
+        query.recordIndexValue(key, id, 17);
+        Assert.assertFalse(query.test(vertex, rewritten.resultsFilter()));
+        Assert.assertTrue(query.existLeftIndex(id));
+        query.recordIndexValue(key, id, 25);
+        Assert.assertTrue(query.test(vertex, rewritten.resultsFilter()));
+    }
+
+    @Test
     public void testLeftIndexKeepsValuesOfItsBatch() {
         Id key = IdGenerator.of(10L);
         Id id = IdGenerator.of(123L);

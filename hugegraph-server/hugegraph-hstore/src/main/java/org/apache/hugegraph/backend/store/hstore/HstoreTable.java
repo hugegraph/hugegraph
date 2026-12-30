@@ -668,6 +668,12 @@ public class HstoreTable extends BackendTable<Session, BackendEntry> {
     }
 
     static boolean shouldUseOrderedRangeScan(IdRangeQuery query) {
+        if (query.resultType().isShardIndex()) {
+            // A continuation resumes at one key, so the initial scan and every page need the same order.
+            Query root = query.rootOriginQuery();
+            return root.resultType().isEdge() && root.aggregate() == null &&
+                   !root.paging() && !root.noLimit() && !query.noLimit();
+        }
         return query.resultType().isRangeIndex() &&
                (query.paging() || !query.noLimitAndOffset());
     }

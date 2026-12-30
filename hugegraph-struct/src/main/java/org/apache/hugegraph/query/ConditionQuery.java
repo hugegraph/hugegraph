@@ -907,8 +907,15 @@ public class ConditionQuery extends IdQuery {
         for (Condition cond : this.conditions) {
             valid &= cond.test(element);
         }
-        // The value of a fresh (not committed) element isn't in the index yet
-        if (this.element2IndexValueMap == null || element.fresh()) {
+        Element2IndexValueMap indexValues = this.element2IndexValueMap;
+        if (indexValues == null && this.resultsFilter != null) {
+            // A rewritten filter can be copied before the first batch records values on the original query.
+            ConditionQuery origin = this.originConditionQuery();
+            if (origin != null) {
+                indexValues = origin.element2IndexValueMap;
+            }
+        }
+        if (indexValues == null || element.fresh()) {
             return valid;
         }
 
@@ -927,16 +934,14 @@ public class ConditionQuery extends IdQuery {
          */
         boolean once = !this.paging() && !this.noLimit();
         for (Condition cond : this.conditions) {
-            boolean matched = this.element2IndexValueMap.checkRangeIndex(
-                              element, cond, rangeIndexMatches);
+            boolean matched = indexValues.checkRangeIndex(element, cond, rangeIndexMatches);
             if (cond.isRelation() || waitForRightIndex) {
                 valid &= matched;
             } else {
                 once = true;
             }
         }
-        return valid && (!once ||
-                         this.element2IndexValueMap.firstMatch(element.id()));
+        return valid && (!once || indexValues.firstMatch(element.id()));
     }
 
     public void checkFlattened() {

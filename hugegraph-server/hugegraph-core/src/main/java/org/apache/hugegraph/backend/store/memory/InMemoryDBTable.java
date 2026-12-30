@@ -190,8 +190,14 @@ public class InMemoryDBTable extends BackendTable<BackendSession,
         Iterator<BackendEntry> iterator = rs.values().iterator();
 
         long offset = query.offset() - query.actualOffset();
-        if (offset >= rs.size()) {
-            query.goOffset(rs.size());
+        boolean edges = query.resultType().isEdge();
+        long size = rs.size();
+        if (edges && offset >= size) {
+            // A row may contain several edges with the same owner.
+            size = rs.values().stream().mapToLong(this::sizeOfBackendEntry).sum();
+        }
+        if (offset >= size) {
+            query.goOffset(size);
             return QueryResults.emptyIterator();
         }
         if (offset > 0L) {
@@ -199,7 +205,7 @@ public class InMemoryDBTable extends BackendTable<BackendSession,
             iterator = this.skipOffset(iterator, offset);
         }
 
-        if (!query.noLimit() && query.total() < rs.size()) {
+        if (!query.noLimit() && (edges || query.total() < size)) {
             iterator = this.dropTails(iterator, query.limit());
         }
         return iterator;
