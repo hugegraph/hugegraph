@@ -442,6 +442,8 @@ rule. If ten vertices match, `range(3, 13)` skips three matches and returns
 seven. A vertex that matches under both its old and new SHARD keys counts
 once. When a second index filters the results, the offset still counts
 matching vertices. These examples use no explicit paging or aggregation.
+The query capacity bounds each continuation page. The total number of
+index entries examined can exceed the capacity when many entries are stale.
 
 ### Property-query index coverage
 
