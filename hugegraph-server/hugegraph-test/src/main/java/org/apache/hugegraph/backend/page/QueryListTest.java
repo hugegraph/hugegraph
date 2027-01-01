@@ -207,6 +207,17 @@ public class QueryListTest {
     }
 
     @Test
+    public void testEmptyPlanRejectsContinuationAtOffsetZero() {
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.page(new PageInfo(0, PageInfo.PAGE_NONE).toString());
+        query.limit(1L);
+        QueryList<Item> list = new QueryList<>(query, batch -> QueryResults.empty());
+        list.add(new IdHolderList(true), 1L);
+        Assert.assertThrows(IllegalStateException.class, () -> list.fetch(1),
+                            error -> Assert.assertContains("Invalid page", error.getMessage()));
+    }
+
+    @Test
     public void testEmptyHolderAdvancesToNextHolder() {
         ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
         query.page("");

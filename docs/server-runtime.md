@@ -551,10 +551,14 @@ This also applies after a schema reload from RocksDB or PD.
 | A visible candidate lacks a compatible index and the values pass the property-type check | The query fails with `NoIndexException`, including when other candidates are hidden or deleting. |
 | Every candidate is excluded by visibility | The query returns an empty result, including after those labels' indexes have been removed. |
 
-When query-visible candidates remain, index matching precedes the property-type
-check. If at least one index matches but a value fails that check, the query returns
-an empty result before complete coverage is checked. If no index matches, it still
-raises `NoIndexException`, even for a type-mismatched value.
+Core checks each `ConditionQuery` branch separately. When visible candidates
+remain, a branch with no matching index raises `NoIndexException` even for a
+value of the wrong type. If an index matches, a type mismatch makes that branch
+empty before the full coverage check. If all branches fail the type check, the
+first page is empty and has no continuation token. For an integer property,
+`score = "bad" OR score = 10` can still return rows and a continuation token
+from the second branch. REST requests may fail earlier with HTTP 400 during
+input validation.
 
 Normal queries exclude hidden labels and labels in `DELETING` or `UNDELETED`
 status. Internal requests that enable `showHidden` or `showDeleting` include the

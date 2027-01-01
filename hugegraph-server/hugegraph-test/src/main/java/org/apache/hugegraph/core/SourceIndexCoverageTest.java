@@ -1037,10 +1037,17 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
         ConditionQuery invalid = new ConditionQuery(HugeType.VERTEX);
         invalid.query(Condition.eq(graph().propertyKey("coverageScore").id(), "not-an-int"));
         Assert.assertThrows(NoIndexException.class, () -> graph().vertices(invalid).hasNext());
+        if (storeFeatures().supportsQueryByPage()) {
+            ConditionQuery firstPage = invalid.copy();
+            firstPage.limit(1);
+            firstPage.page("");
+            Assert.assertThrows(NoIndexException.class, () -> graph().vertices(firstPage).hasNext());
+        }
 
         graph().schema().indexLabel("coverageAByScore").onV("coverageA")
                .by("coverageScore").secondary().create();
         Assert.assertEquals(ImmutableList.of(), ImmutableList.copyOf(graph().vertices(invalid)));
+        this.assertEmptyPage(invalid);
 
         ConditionQuery valid = new ConditionQuery(HugeType.VERTEX);
         valid.query(Condition.eq(graph().propertyKey("coverageScore").id(), 10));
@@ -1502,6 +1509,10 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
         schema.edgeLabel("edgeB").link("coverageA", "coverageB")
               .properties("coverageName").enableLabelIndex(false).create();
         schema.indexLabel("edgeAByName").onE("edgeA").by("coverageName").secondary().create();
+        ConditionQuery invalid = new ConditionQuery(HugeType.EDGE);
+        invalid.query(Condition.eq(graph().propertyKey("coverageName").id(), 10));
+        this.assertEmptyPage(invalid);
+
         this.addVertices();
         Iterator<Vertex> vertices = graph().traversal().V().toList().iterator();
         Vertex a = vertices.next();
@@ -1626,6 +1637,45 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
             this.params().schemaTransaction().updateSchemaStatus(subA, SchemaStatus.CREATED);
             this.params().schemaTransaction().updateSchemaStatus(deleting, SchemaStatus.CREATED);
         }
+    }
+
+    @Test
+    public void testTypeMismatchPreservesOrPageOffset() {
+        Assume.assumeTrue(storeFeatures().supportsQueryByPage());
+        Set<Vertex> expected = this.prepareJointIndexes();
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("coverageA").id());
+        query.query(Condition.or(
+                Condition.eq(graph().propertyKey("coverageScore").id(), "bad"),
+                Condition.eq(graph().propertyKey("coverageScore").id(), 10)));
+        query.limit(1);
+        query.page("");
+
+        List<Vertex> actual = new ArrayList<>();
+        Iterator<Vertex> first = graph().vertices(query);
+        String token;
+        try {
+            first.forEachRemaining(actual::add);
+            token = PageInfo.pageInfo(first);
+        } finally {
+            CloseableIterator.closeIterator(first);
+        }
+        Assert.assertEquals(1, actual.size());
+        Assert.assertNotNull(token);
+        Assert.assertEquals(0, PageInfo.fromString(token).offset());
+
+        ConditionQuery resume = query.copy();
+        resume.limit(expected.size());
+        resume.page(token);
+        Iterator<Vertex> rest = graph().vertices(resume);
+        try {
+            rest.forEachRemaining(actual::add);
+            Assert.assertNull(PageInfo.pageInfo(rest));
+        } finally {
+            CloseableIterator.closeIterator(rest);
+        }
+        Assert.assertEquals(expected.size(), actual.size());
+        Assert.assertEquals(expected, new HashSet<>(actual));
     }
 
     @Test
