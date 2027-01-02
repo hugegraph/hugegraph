@@ -27,6 +27,7 @@ import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
+import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.schema.SchemaManager;
@@ -36,12 +37,15 @@ import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Cardinality;
 import org.apache.hugegraph.type.define.DataType;
+import org.apache.hugegraph.type.define.IndexType;
+import org.apache.hugegraph.util.E;
 import org.apache.tinkerpop.gremlin.structure.Graph;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 
 public class TaskTransaction extends GraphTransaction {
 
     public static final String TASK = HugeTask.P.TASK;
+    private static final String STATUS_INDEX = Graph.Hidden.hide("task-index-by-" + HugeTask.P.STATUS);
 
     public TaskTransaction(HugeGraphParams graph, BackendStore store) {
         super(graph, store);
@@ -57,7 +61,6 @@ public class TaskTransaction extends GraphTransaction {
     }
 
     public void deleteIndex(HugeVertex vertex) {
-        // Delete the old record if exist
         Iterator<Vertex> old = this.queryTaskInfos(vertex.id());
         HugeVertex oldV = (HugeVertex) QueryResults.one(old);
         if (oldV == null) {
@@ -68,8 +71,7 @@ public class TaskTransaction extends GraphTransaction {
 
     private boolean deleteIndexIfNeeded(HugeVertex oldV, HugeVertex newV) {
         if (!oldV.value(HugeTask.P.STATUS).equals(newV.value(HugeTask.P.STATUS))) {
-            // Only delete vertex if index value changed else override it
-            this.updateIndex(this.indexLabel(HugeTask.P.STATUS).id(), oldV, true);
+            this.updateIndex(this.graph().indexLabel(STATUS_INDEX).id(), oldV, true);
             return true;
         }
         return false;
@@ -82,7 +84,7 @@ public class TaskTransaction extends GraphTransaction {
 
         this.doRemove(this.serializer.writeVertex(vertex.prepareRemoved()));
         if (TASK.equals(vertex.schemaLabel().name())) {
-            this.updateIndex(this.indexLabel(HugeTask.P.STATUS).id(),
+            this.updateIndex(this.graph().indexLabel(STATUS_INDEX).id(),
                              vertex, true);
         }
         this.removeLabelIndex(vertex);
@@ -103,6 +105,27 @@ public class TaskTransaction extends GraphTransaction {
         this.doEliminate(this.serializer.writeIndex(index));
     }
 
+    public static void checkStatusIndex(ISchemaTransaction schema) {
+        VertexLabel label = schema.getVertexLabel(TASK);
+        IndexLabel index = schema.getIndexLabel(STATUS_INDEX);
+        if (label == null && index == null) {
+            return;
+        }
+
+        PropertyKey status = schema.getPropertyKey(HugeTask.P.STATUS);
+        E.checkState(label != null && status != null && index != null &&
+                     status.dataType() == DataType.BYTE &&
+                     status.cardinality() == Cardinality.SINGLE &&
+                     label.properties().contains(status.id()) &&
+                     label.indexLabels().contains(index.id()) &&
+                     index.status().ok() && index.indexType() == IndexType.SECONDARY &&
+                     index.baseType() == HugeType.VERTEX_LABEL &&
+                     label.id().equals(index.baseValue()) &&
+                     index.indexFields().equals(List.of(status.id())),
+                     "Graph '%s' has a missing or inconsistent index '%s' for '%s'",
+                     schema.spaceGraphName(), STATUS_INDEX, TASK);
+    }
+
     public void initSchema() {
         if (this.existVertexLabel(TASK)) {
             return;
@@ -111,7 +134,6 @@ public class TaskTransaction extends GraphTransaction {
         HugeGraph graph = this.graph();
         String[] properties = this.initProperties();
 
-        // Create vertex label '~task'
         VertexLabel label = graph.schema().vertexLabel(TASK)
                                  .properties(properties)
                                  .useCustomizeNumberId()
@@ -121,10 +143,14 @@ public class TaskTransaction extends GraphTransaction {
                                                HugeTask.P.DEPENDENCIES, HugeTask.P.SERVER)
                                  .enableLabelIndex(true)
                                  .build();
-        this.params().schemaTransaction().addVertexLabel(label);
+        ISchemaTransaction schema = this.params().schemaTransaction();
+        schema.addVertexLabel(label);
 
-        // Create index
-        this.createIndexLabel(label, HugeTask.P.STATUS);
+        IndexLabel index = graph.schema().indexLabel(STATUS_INDEX)
+                                .on(HugeType.VERTEX_LABEL, TASK)
+                                .by(HugeTask.P.STATUS)
+                                .build();
+        schema.addIndexLabel(label, index);
     }
 
     private boolean existVertexLabel(String label) {
@@ -172,23 +198,5 @@ public class TaskTransaction extends GraphTransaction {
                                         .build();
         this.params().schemaTransaction().addPropertyKey(propertyKey);
         return name;
-    }
-
-    private IndexLabel createIndexLabel(VertexLabel label, String field) {
-        HugeGraph graph = this.graph();
-        SchemaManager schema = graph.schema();
-        String name = Graph.Hidden.hide("task-index-by-" + field);
-        IndexLabel indexLabel = schema.indexLabel(name)
-                                      .on(HugeType.VERTEX_LABEL, TASK)
-                                      .by(field)
-                                      .build();
-        this.params().schemaTransaction().addIndexLabel(label, indexLabel);
-        return indexLabel;
-    }
-
-    private IndexLabel indexLabel(String field) {
-        String name = Graph.Hidden.hide("task-index-by-" + field);
-        HugeGraph graph = this.graph();
-        return graph.indexLabel(name);
     }
 }

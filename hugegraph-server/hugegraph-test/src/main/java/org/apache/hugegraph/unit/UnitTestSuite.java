@@ -131,6 +131,7 @@ import org.apache.hugegraph.unit.core.ServerInfoManagerTest;
 import org.apache.hugegraph.unit.core.StandardHugeGraphClearBackendTest;
 import org.apache.hugegraph.unit.core.SystemSchemaStoreTest;
 import org.apache.hugegraph.unit.core.TaskSchedulerServerInfoTest;
+import org.apache.hugegraph.unit.core.TaskTransactionTest;
 import org.apache.hugegraph.unit.core.TraversalSourcePredicateTest;
 import org.apache.hugegraph.unit.core.TraversalUtilTest;
 import org.apache.hugegraph.unit.id.EdgeIdTest;
@@ -319,6 +320,7 @@ import org.junit.runners.Suite;
         SystemSchemaStoreTest.class,
         ServerInfoManagerTest.class,
         TaskSchedulerServerInfoTest.class,
+        TaskTransactionTest.class,
         TaskCallableTest.class,
         EphemeralJobBuilderTest.class,
         DeleteExpiredJobTest.class,

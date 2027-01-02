@@ -91,6 +91,7 @@ fi
 
 GREMLIN_SERVER_CONF="gremlin-server.yaml"
 if [[ $PRELOAD == "true" ]]; then
+    export HUGEGRAPH_PRELOAD_CONFIG="$CONF/rest-server.properties"
     GREMLIN_SERVER_CONF="gremlin-server-preload.yaml"
     EXAMPLE_SCRIPT="example-preload.groovy"
     cp -f "${CONF}"/gremlin-server.yaml "${CONF}/${GREMLIN_SERVER_CONF}" || exit 1

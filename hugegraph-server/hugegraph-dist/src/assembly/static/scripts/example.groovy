@@ -15,16 +15,41 @@
  * limitations under the License.
  */
 import org.apache.hugegraph.HugeFactory
+import org.apache.hugegraph.config.HugeConfig
+import org.apache.hugegraph.config.ServerOptions
 import org.apache.hugegraph.dist.RegisterUtil
 import org.apache.hugegraph.masterelection.GlobalMasterInfo
+import org.apache.hugegraph.task.TaskTransaction
+import org.apache.hugegraph.util.ConfigUtil
 import org.apache.tinkerpop.gremlin.structure.T
 
 RegisterUtil.registerBackends()
 
-conf = "conf/graphs/hugegraph.properties"
+def conf = "conf/graphs/hugegraph.properties"
+def initStore = true
+def restConfig = System.getenv("HUGEGRAPH_PRELOAD_CONFIG")
+if (restConfig) {
+    def server = new HugeConfig(restConfig)
+    def option = ServerOptions.INIT_STORE_ENABLED
+    initStore = server.getBoolean(option.name(), option.defaultValue())
+    def paths = ConfigUtil.scanGraphsDir(server.get(ServerOptions.GRAPHS))
+    conf = paths.size() == 1 ? paths.values().first() : paths.get("hugegraph")
+    if (!conf) {
+        throw new IllegalArgumentException("Sample data requires one configured graph or a graph named 'hugegraph'")
+    }
+}
 graph = HugeFactory.open(conf)
 
-graph.initBackend()
+def hstore = graph.storeProvider().isHstore()
+if (hstore) {
+    TaskTransaction.checkStatusIndex(graph.schemaTransaction())
+}
+if (initStore && !hstore) {
+    graph.initBackend()
+} else {
+    // Index creation needs the task schema before Server finishes startup.
+    graph.taskScheduler().init()
+}
 graph.serverStarted(GlobalMasterInfo.master("server-tinkerpop"))
 schema = graph.schema()
 

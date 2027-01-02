@@ -211,6 +211,12 @@ if [[ -z "${JAVA_HOME:-}" ]]; then
     echo "       Export JAVA_HOME before running this script"
 fi
 
+if bash "$SCRIPT_DIR/test-sample-preload.sh" "$HUGEGRAPH_ROOT"; then
+    pass "Sample preload selects the configured graph"
+else
+    fail "Sample preload selected the wrong graph or failed to load data"
+fi
+
 # Run init-store.sh once if RocksDB has not been initialized yet
 if [[ ! -d "$HUGEGRAPH_ROOT/rocksdb-data" ]]; then
     info "RocksDB not initialized — running init-store.sh..."
