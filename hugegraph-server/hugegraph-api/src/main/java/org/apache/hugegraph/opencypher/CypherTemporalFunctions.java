@@ -90,6 +90,11 @@ public final class CypherTemporalFunctions {
     public static Map<String, Object> fold(CypherAst ast, Map<String, Object> parameters) {
         TemporalFold fold = new TemporalFold(parameters);
         try {
+            Object folded = fold.copy(ast.statement());
+            if (fold.bindings.isEmpty()) {
+                return parameters;
+            }
+
             Field statementField = CypherAst.class.getDeclaredField("statement");
             Field parametersField = CypherAst.class.getDeclaredField("parameters");
             Field typesField = CypherAst.class.getDeclaredField("expressionTypes");
@@ -97,10 +102,6 @@ public final class CypherTemporalFunctions {
             parametersField.setAccessible(true);
             typesField.setAccessible(true);
 
-            Object folded = fold.copy(ast.statement());
-            if (fold.bindings.isEmpty()) {
-                return parameters;
-            }
             Object merged = mergeParameters(parametersField.get(ast), fold.bindings);
             Object types = carryTypes(typesField.get(ast), fold.copies);
             statementField.set(ast, folded);
@@ -137,9 +138,6 @@ public final class CypherTemporalFunctions {
                 (scala.collection.immutable.Map<Expression, CypherType>) types;
         scala.collection.immutable.Map<Expression, CypherType> carried = expressionTypes;
         for (Map.Entry<Object, Object> pair : copies.entrySet()) {
-            if (pair.getKey() == pair.getValue()) {
-                continue;
-            }
             Option<CypherType> type = expressionTypes.get((Expression) pair.getKey());
             if (type.isDefined()) {
                 carried = carried.$plus(new Tuple2<>((Expression) pair.getValue(), type.get()));
@@ -196,8 +194,6 @@ public final class CypherTemporalFunctions {
 
         private final Map<String, Object> parameters;
         private final Map<String, Object> bindings = new LinkedHashMap<>();
-        // Identity pairs of every visited expression and its rebuilt copy;
-        // the inferred types travel to the copies after the fold.
         private final Map<Object, Object> copies = new IdentityHashMap<>();
         // One clock read per statement: the bare constructors of a query
         // derive from a single instant.
@@ -216,7 +212,7 @@ public final class CypherTemporalFunctions {
          */
         private Object copy(Object node) throws Exception {
             Object copied = copyNode(node);
-            if (node instanceof Expression) {
+            if (node instanceof Expression && copied != node) {
                 this.copies.put(node, copied);
             }
             return copied;
@@ -258,7 +254,7 @@ public final class CypherTemporalFunctions {
                 return first == tuple._1() && second == tuple._2() ? node : new Tuple2<>(first, second);
             }
             if (node instanceof Product matchedProduct) {
-                return rebuild(matchedProduct);
+                return copyProduct(matchedProduct);
             }
             return node;
         }
@@ -390,23 +386,30 @@ public final class CypherTemporalFunctions {
             return JavaConverters.asScalaBuffer(copies).toSet();
         }
 
-        private Object rebuild(Product product) throws Exception {
+        private Object copyProduct(Product product) throws Exception {
             int arity = product.productArity();
-            Object[] elements = new Object[arity];
-            boolean changed = false;
             for (int i = 0; i < arity; i++) {
                 Object element = product.productElement(i);
                 Object copied = copy(element);
-                changed |= copied != element;
-                elements[i] = copied;
+                if (copied != element) {
+                    return rebuild(product, i, copied);
+                }
             }
-            if (!changed) {
-                return product;
-            }
+            return product;
+        }
+
+        private Object rebuild(Product product, int firstChange, Object replacement) throws Exception {
+            int arity = product.productArity();
             Constructor<?> constructor = constructorOf(product.getClass(), arity);
             constructor.setAccessible(true);
             Object[] arguments = new Object[constructor.getParameterCount()];
-            System.arraycopy(elements, 0, arguments, 0, arity);
+            for (int i = 0; i < firstChange; i++) {
+                arguments[i] = product.productElement(i);
+            }
+            arguments[firstChange] = replacement;
+            for (int i = firstChange + 1; i < arity; i++) {
+                arguments[i] = copy(product.productElement(i));
+            }
             if (constructor.getParameterCount() == arity + 1) {
                 arguments[arity] = product.getClass().getMethod("position").invoke(product);
             }

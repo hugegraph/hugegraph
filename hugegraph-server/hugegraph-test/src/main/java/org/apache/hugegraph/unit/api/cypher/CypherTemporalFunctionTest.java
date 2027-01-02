@@ -29,9 +29,15 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 
 import org.apache.hugegraph.opencypher.CypherTemporalFunctions;
+import org.apache.tinkerpop.gremlin.process.traversal.P;
+import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.DefaultGraphTraversal;
+import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversal;
+import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
+import org.apache.tinkerpop.gremlin.tinkergraph.structure.TinkerGraph;
 import org.junit.Assert;
 import org.junit.Test;
 import org.opencypher.gremlin.translation.CypherAst;
@@ -166,6 +172,30 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testLeapDayEndTruncatesToMilliseconds() {
+        Map.Entry<String, Map<String, Object>> folded = translate(
+                "RETURN localdatetime('2020-02-29T23:59:59.999999999')", Collections.emptyMap());
+
+        Assert.assertEquals(expectedDate(2020, 2, 29, 23, 59, 59, 999),
+                            syntheticBinding(folded.getValue(), "  cypher.fold.localdatetime."));
+    }
+
+    @Test
+    public void testInvalidUpperBoundAfterFoldedLeapDay() throws Exception {
+        String query = "MATCH (n) WHERE n.d >= date('2024-02-29') " +
+                       "AND n.d < datetime('2024-02-29T24:00:00') RETURN n";
+        Map<String, Object> empty = Collections.emptyMap();
+        CypherAst ast = CypherAst.parse(query, empty);
+        Map<String, Object> folded = CypherTemporalFunctions.fold(ast, empty);
+
+        Assert.assertEquals(1, folded.size());
+        Assert.assertEquals(expectedDate("yyyy-MM-dd", "2024-02-29"),
+                            syntheticBinding(folded, "  cypher.fold.date."));
+        Exception failure = Assert.assertThrows(Exception.class, () -> translate(query, empty));
+        Assert.assertTrue(failure.getMessage(), failure.getMessage().contains("Unknown function 'datetime'"));
+    }
+
+    @Test
     public void testUnfoldableDateStaysUnknownFunction() {
         for (String query : new String[]{"MATCH (n) RETURN date(n.x)",
                                          "RETURN date('tomorrow')",
@@ -182,6 +212,44 @@ public class CypherTemporalFunctionTest {
                 () -> translate("RETURN duration('P1Y')", Collections.emptyMap()));
         Assert.assertTrue(failure.getMessage(), failure.getMessage()
                                                   .contains("Unknown function 'duration'"));
+    }
+
+    @Test
+    public void testFoldPreservesBothSidesOfDateRange() throws Exception {
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("end", "2025-01-01");
+        String query = "MATCH (n) WHERE n.age > 18 AND n.start >= date('2024-01-01') " +
+                       "AND n.end < date($end) AND n.name = 'marko' RETURN n.tag AS tag";
+        CypherAst ast = CypherAst.parse(query, parameters);
+        Map<String, Object> effective = CypherTemporalFunctions.fold(ast, parameters);
+
+        Date start = expectedDate("yyyy-MM-dd", "2024-01-01");
+        Date end = expectedDate("yyyy-MM-dd", "2025-01-01");
+        Date beforeStart = new Date(start.getTime() - 1);
+        Date inside = new Date(start.getTime() + 1);
+        Date beforeEnd = new Date(end.getTime() - 1);
+        Date afterEnd = new Date(end.getTime() + 1);
+        try (TinkerGraph graph = TinkerGraph.open();
+             GraphTraversalSource g = graph.traversal()) {
+            graph.addVertex("name", "marko", "age", 19, "start", start, "end", beforeEnd, "tag", "boundary");
+            graph.addVertex("name", "marko", "age", 20, "start", inside, "end", beforeEnd, "tag", "inside");
+            graph.addVertex("name", "marko", "age", 19, "start", start, "end", afterEnd, "tag", "after");
+            graph.addVertex("name", "marko", "age", 19, "start", beforeStart, "end", beforeEnd, "tag", "early");
+            graph.addVertex("name", "marko", "age", 19, "start", start, "end", end, "tag", "late");
+            graph.addVertex("name", "marko", "age", 18, "start", start, "end", beforeEnd, "tag", "age");
+            graph.addVertex("name", "josh", "age", 19, "start", start, "end", beforeEnd, "tag", "name");
+
+            Translator<GraphTraversal, P> translator = Translator.builder()
+                    .traversal(new DefaultGraphTraversal<>(g))
+                    .build("gremlin+cfog_server_extensions+inline_parameters");
+            Seq<GremlinStep> ir = ast.translate(translator.flavor(), translator.features(),
+                                                ProcedureContext.global());
+            GraphTraversal<?, ?> traversal = TranslationWriter.write(ir, translator, effective);
+            List<?> results = traversal.toList();
+            Assert.assertEquals(2, results.size());
+            Assert.assertEquals(Set.of(Map.of("tag", "boundary"), Map.of("tag", "inside")),
+                                Set.copyOf(results));
+        }
     }
 
     @Test
